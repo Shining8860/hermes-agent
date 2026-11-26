@@ -119,3 +119,41 @@ def test_managed_result_redacts_secrets_straddling_the_tail_cut(tmp_path, monkey
     output = session_kanban.worker_result(path, context)["last_output"]
     assert len(output) <= 500
     assert leaked not in output
+
+
+def _agent_with_chain():
+    chain = [{"provider": "deepseek", "model": "deepseek-flash"}]
+    return SimpleNamespace(_fallback_chain=list(chain), _fallback_model=chain[0], _fallback_index=0)
+
+
+def test_kanban_worker_runs_without_fallback_chain(tmp_path, monkeypatch):
+    """HermesOps: a claimed card must hit the primary's quota wall, not finish on the fallback."""
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    seen = {}
+
+    def fake_turns(agent, *_args):
+        seen["chain"], seen["model"] = list(agent._fallback_chain), agent._fallback_model
+        return {"failed": True, "failure_reason": "rate_limit"}
+
+    monkeypatch.setattr(session_kanban, "_run_task_turns", fake_turns)
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+    session_kanban.run_worker_turns(_agent_with_chain(), frame, [])
+
+    assert seen == {"chain": [], "model": None}
+    assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_RATE_LIMIT_EXIT_CODE
+
+
+def test_non_kanban_managed_turn_keeps_fallback_chain(monkeypatch):
+    """Chat/gateway turns through the managed worker keep the profile's fallback chain."""
+    agent = _agent_with_chain()
+    seen = {}
+
+    def run_conversation(_text, **_kwargs):
+        seen["chain"] = list(agent._fallback_chain)
+        return {"completed": True}
+
+    agent.run_conversation = run_conversation
+    monkeypatch.setattr("gateway.session_display.worker_display_kwargs", dict)
+    session_kanban._run_worker_turns(agent, {"policy": {}, "text": "hi"}, [])
+
+    assert seen["chain"] == [{"provider": "deepseek", "model": "deepseek-flash"}]

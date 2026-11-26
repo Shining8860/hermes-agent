@@ -278,6 +278,20 @@ def _worker_workspace(frame):
         clear_session_vars(tokens)
 
 
+def _pin_worker_primary(agent):
+    """HermesOps: a dispatcher-claimed card never falls back to another model.
+
+    A quota wall on the primary must end the turn as a provider failure, so ``turn_exit_code`` books
+    ``KANBAN_RATE_LIMIT_EXIT_CODE`` and the dispatcher parks the card for its cooldown. With the
+    profile's chain kept, the worker silently finishes the card on the fallback model instead.
+    Chat and gateway turns of the same profile keep their chain; only this agent is touched."""
+    if agent is None:
+        return
+    agent._fallback_chain = []
+    agent._fallback_model = None
+    agent._fallback_index = 0
+
+
 def _run_worker_turns(agent, frame, history):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
@@ -289,6 +303,7 @@ def _run_worker_turns(agent, frame, history):
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
     code, last_output = 1, ''
+    _pin_worker_primary(agent)
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
