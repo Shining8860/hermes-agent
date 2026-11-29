@@ -62,6 +62,15 @@ def _resolve(config: dict, source: SessionSource):
     return _runner()._resolve_turn_toolsets(config, source, "telegram")
 
 
+@pytest.mark.parametrize('idle, expected', [(120, 120), ('90', 90), (0, 0), (-5, 0), (True, None), ('bad', None)])
+def test_idle_compaction_and_tool_deny_round_trip_together(idle, expected, caplog):
+    override = ChannelOverride.from_dict({'idle_compact_after_seconds': idle, 'disabled_toolsets': ['memory']})
+    assert override.idle_compact_after_seconds == expected
+    assert override.disabled_toolsets == ['memory']
+    assert ChannelOverride.from_dict(override.to_dict()) == override
+    assert not caplog.records, 'a supported upstream field must not trigger the overlay typo warning'
+
+
 class TestExactChannelDeny:
     """Acceptance 1: an exact key denies that chat and nothing else."""
 

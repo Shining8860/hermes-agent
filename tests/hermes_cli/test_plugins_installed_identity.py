@@ -186,3 +186,29 @@ def test_runtime_loads_only_the_selected_canonical_plugin(installed, tmp_path, m
     assert manager._plugins['aaa'].enabled is False
     # And the CLI's own enable of the other plugin selects only that plugin at runtime.
     assert plugins_cmd._find_plugin_entry('aaa')[5] == 'aaa'
+
+
+@pytest.mark.parametrize('identities, enabled, disabled, expected', [
+    ({'probe': 'own-name', 'aaa': 'probe'}, ['probe'], [], ['probe']),
+    ({'probe': 'own-name', 'aaa': 'probe'}, ['aaa'], ['probe'], ['aaa']),
+    ({'first': 'shared', 'second': 'shared'}, ['shared'], [], []),
+    ({'first': 'shared', 'second': 'shared'}, ['first'], ['shared'], []),
+    ({'mnemosyne': 'hermes-mnemosyne'}, ['hermes-mnemosyne'], [], ['mnemosyne']),
+])
+def test_pm_and_status_keep_the_loaders_alias_precedence(installed, identities, enabled, disabled, expected):
+    from hermes_cli.left_core_migration.homes import _plugins_listed
+    from hermes_cli.plugin_identity import tree_identity
+    from pm.plugins_state import _enabled_from_config
+
+    winners = _identity_plugins(installed, identities)
+    config = {'plugins': {'enabled': enabled, 'disabled': disabled}}
+    import hermes_yaml as yaml
+    (installed / 'config.yaml').write_text(yaml.safe_dump(config))
+    selected = _enabled_from_config(config, installed / 'plugins')
+    assert [tree.relative_to(installed / 'plugins').as_posix() for _, tree in selected if tree] == expected
+    for key, manifest in winners.items():
+        identity = tree_identity(installed / 'plugins', installed / 'plugins' / key)
+        on, off = _plugins_listed(installed, identity)
+        assert (on and not off) is (key in expected)
+        assert (plugins_cmd._plugin_status(manifest.name, set(enabled), set(disabled), key=key,
+                source='user', dir_path=manifest.path) == 'enabled') is (key in expected)

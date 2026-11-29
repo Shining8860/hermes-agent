@@ -79,7 +79,11 @@ def _resolve_git_executable() -> Optional[str]:
         candidates = [os.path.join(r, "Git", sub, "git.exe") for r in roots for sub in ("cmd", "bin")]
     else:
         candidates = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]
-    return next((c for c in candidates if c and os.path.isfile(c)), None)
+    # _git_binary refused macOS's uninstalled CLT stub (it opens Apple's install dialog when
+    # launched); /usr/bin/git is that stub, so the fallback asks the same question.
+    from hermes_platform.resolver.git import is_usable_git_executable
+
+    return next((c for c in candidates if c and os.path.isfile(c) and is_usable_git_executable(c)), None)
 
 
 class PluginOperationError(Exception):
@@ -641,9 +645,12 @@ def _selection_lock() -> threading.Lock:
         return _SELECTION_LOCKS.setdefault(hermes_home_key(), threading.Lock())
 
 
-def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None) -> None:
+def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
-    on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself."""
+    on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
+    *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
+    names *name* in the selection this write is versioned against: a disable another writer lands after
+    that read races the write, so the retry reads it. True once written."""
     from pm.plugins_state import read_home_selection
 
     if enable:
@@ -654,11 +661,14 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None) ->
         plugins = config.get("plugins") or {}
         enabled = set(plugins.get("enabled") or ())
         disabled = set(plugins.get("disabled") or ())
+        if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
+            return False
         _apply_activation(enabled, disabled, name, aliases, enable=enable)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
                                    settled=(name, *aliases))
+    return True
 
 
 def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
@@ -940,10 +950,15 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
     (*active*, see :func:`_category_active_names`)."""
-    names = {name, key}
-    if names & disabled:
+    from hermes_cli.plugin_identity import _SelectionIdentity, plugin_identity_names, plugin_listed, plugin_selection_owners
+    identities = _selection_identities(_discover_all_plugins())
+    key = key or name
+    claimed = plugin_identity_names(key, name, Path(dir_path).name if dir_path else None)
+    identities.setdefault(key, claimed)
+    names = _SelectionIdentity(claimed, key, plugin_selection_owners(identities))
+    if plugin_listed(names, disabled, disabled=True):
         return "disabled"
-    if names & enabled or names & active:
+    if plugin_listed(names, enabled) or names & active:
         return "enabled"
     if dir_path is not None and _default_on(dir_path, source):
         return "enabled"

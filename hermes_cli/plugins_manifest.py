@@ -12,10 +12,14 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
 from utils import fast_safe_load
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
+from hermes_cli.plugin_identity import (
+    plugin_identity_names as plugin_identity_names,
+    plugin_selection_owners as plugin_selection_owners,
+)
 
 try:
     import hermes_yaml as yaml
@@ -108,7 +112,7 @@ def _manifest_list(data: Mapping, key: str, field_name: str, what: str, coerce: 
 
 
 def _config_key_path(item: object) -> Optional[str]:
-    """A ``config_keys`` entry: a dotted path at least two segments deep (``memory.retaindb``), else None.
+    """A ``config_keys`` entry: a dotted path at least two segments deep (``memory.mem0``), else None.
     A bare section (``agent``) would silence typo notices for the whole section."""
     parts = item.strip().split(".") if isinstance(item, str) else []
     return ".".join(parts) if len(parts) >= 2 and all(parts) else None
@@ -357,25 +361,6 @@ def manifest_key(manifest: PluginManifest) -> str:
     return manifest.key or manifest.name
 
 
-def plugin_identity_names(key: str, name: str, installed_dir: Optional[str] = None) -> set[str]:
-    """Spellings an installed plugin may claim, before collision resolution."""
-    from hermes_cli.left_core_migration import legacy_plugin_keys
-    return {key, key.rsplit("/", 1)[-1], name, *legacy_plugin_keys(key)} | ({installed_dir} if installed_dir else set())
-
-
-def plugin_selection_owners(identities: Mapping[str, Iterable[str]]) -> dict[str, Optional[str]]:
-    """Canonical keys win; noncanonical aliases select exactly one owner or fail closed (None)."""
-    owners: dict[str, Optional[str]] = {}
-    for key, names in identities.items():
-        for alias in names:
-            if alias not in owners:
-                owners[alias] = key
-            elif owners[alias] != key:
-                owners[alias] = None
-    owners.update({key: key for key in identities})
-    return owners
-
-
 @dataclass
 class PluginManifest:
     """Parsed representation of a plugin.yaml manifest."""
@@ -385,6 +370,7 @@ class PluginManifest:
     description: str = ""
     author: str = ""
     requires_env: list[str | dict[str, Any]] = field(default_factory=list)
+    optional_env: list[str | dict[str, Any]] = field(default_factory=list)
     provides_tools: list[str] = field(default_factory=list)
     provides_hooks: list[str] = field(default_factory=list)
     source: str = ""        # "bundled", "user", "project", or "entrypoint"
@@ -435,7 +421,7 @@ class PluginManifest:
     # ``{endonym, rtl}`` from the mapping form of a ``provides_locales`` entry.
     provides_locales: list[str] = field(default_factory=list)
     locale_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Dotted paths in Hermes' own config sections the plugin reads (``memory.retaindb``), so
+    # Dotted paths in Hermes' own config sections the plugin reads (``memory.mem0``), so
     # ``hermes config get/set`` recognizes them while the plugin is active (hermes_cli/config_runtime_keys.py).
     config_keys: list[str] = field(default_factory=list)
 
@@ -571,6 +557,12 @@ def _manifest_kind(data: Mapping, key: str, plugin_dir: Path) -> str:
     return kind
 
 
+def _env_name_list(value: Any) -> list:
+    """A manifest's ``requires_env`` / ``optional_env`` as a list: an empty key, a number or a boolean
+    declares no env names, so no reader has to unpack a non-list."""
+    return value if isinstance(value, list) else []
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -593,7 +585,8 @@ def parse_manifest_file(
         return PluginManifest(
             name=name, version=str(data.get("version", "")),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
-            requires_env=data.get("requires_env", []),
+            requires_env=_env_name_list(data.get("requires_env")),
+            optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).
