@@ -9,7 +9,7 @@ import pytest
 def schema(name):
     if name == "delegate_task":
         # The oneshot surface rewrites the real tasks.items shape; a synthetic one hides drift.
-        from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+        from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
         return {"type": "function", "function": deepcopy(DELEGATE_TASK_SCHEMA)}
     return {"type": "function", "function": {
         "name": name, "description": name,
