@@ -103,7 +103,7 @@ class HostedRoomAuthorityRPC:
         policy = build_policy({'source': 'gui'}, {**config, 'agent': agent}, private_secrets=private)
         toolsets = set(policy.toolsets) | {'bot_room'}
         if room_deny:
-            from hermes_cli.tools_config import _prune_toolsets_stripped_by_disabled
+            from tools.toolsets import _prune_toolsets_stripped_by_disabled
             toolsets = _prune_toolsets_stripped_by_disabled(toolsets, sorted(room_deny))
         policy = replace(policy, source='bot_room', platform='bot_room',
                          model=policy.model or _resolve_gateway_model(policy.config()),

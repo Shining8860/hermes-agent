@@ -52,8 +52,8 @@ def test_plugin_engine_gets_context_length_on_init():
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
@@ -80,7 +80,7 @@ def test_active_context_engine_tools_survive_explicit_platform_toolsets():
         "agent": {},
     }
 
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
 
     enabled_toolsets = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
     assert "context_engine" in enabled_toolsets
@@ -89,8 +89,8 @@ def test_active_context_engine_tools_survive_explicit_platform_toolsets():
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
@@ -146,13 +146,13 @@ def test_deferred_lcm_tool_is_catalogued_and_executable(refresh):
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", side_effect=lambda **kw:
+        patch("tools.schemas.get_tool_definitions", side_effect=lambda **kw:
               registry_defs if kw.get("skip_tool_search_assembly") and kw.get("enabled_toolsets") != [] else []),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
 
         agent = AIAgent(
             api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
@@ -191,6 +191,9 @@ def test_deferred_lcm_tool_is_catalogued_and_executable(refresh):
         assert "Inspect context engine state." in execute("tool_describe", {"names": ["lcm_inspect"]})
         invalid = execute("tool_call", {"calls": [{"name": "lcm_inspect", "arguments": {}}]})
         assert "missing required argument" in invalid
+        assert engine.calls == []
+        invalid_type = execute("tool_call", {"calls": [{"name": "lcm_inspect", "arguments": {"section": []}}]})
+        assert "failed argument validation" in invalid_type
         assert engine.calls == []
         result = execute("tool_call", {"calls": [{"name": "lcm_inspect", "arguments": {"section": "tools"}}]})
         assert '"engine": "stub"' in result
@@ -236,8 +239,8 @@ def test_engine_disclosure_preserves_session_tool_drops(monkeypatch, mode, dropp
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("model_tools.get_tool_definitions", return_value=registry_defs),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=registry_defs),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -277,7 +280,7 @@ def test_engine_disclosure_preserves_eager_mode_and_registry_ownership(settings,
     cfg = {"tools": {"tool_search": settings}}
     with (
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
-        patch("model_tools.get_tool_definitions", return_value=registry_defs),
+        patch("tools.schemas.get_tool_definitions", return_value=registry_defs),
     ):
         owned = inject_engine_tools(agent, tools, names)
 
@@ -320,8 +323,8 @@ def test_codex_gpt55_autoraise_suppressed_for_plugin_engine():
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=272_000),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent
@@ -345,8 +348,8 @@ def test_codex_gpt55_autoraise_still_applies_to_builtin_compressor():
     with (
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("agent.context_compressor.get_model_context_length", return_value=272_000),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         from run_agent import AIAgent

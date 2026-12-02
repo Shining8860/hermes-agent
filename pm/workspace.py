@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -86,65 +87,6 @@ def members_stamp(plugin_dirs) -> str:
         h.update(key.encode("utf-8"))
         h.update(b"\0")
     return h.hexdigest()
-
-
-def _member_content_stamp(entry: Path) -> str:
-    """Hash one copied plugin tree without including its profile-local path."""
-    h = hashlib.sha256()
-    for directory, dirs, files in os.walk(entry):
-        dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs)))
-        for name in sorted(set(files) - set(_member_ignored(directory, files))):
-            path = Path(directory) / name
-            h.update(path.relative_to(entry).as_posix().encode())
-            h.update(b"\0")
-            h.update(os.readlink(path).encode() if path.is_symlink() else path.read_bytes())
-            h.update(b"\0")
-    return h.hexdigest()
-
-
-def _deduplicate_buildable_members(
-    entries: Mapping[Path, Path], *, preferred_members: frozenset[str] = frozenset(),
-) -> list[tuple[Path, Path]]:
-    """Collapse byte-identical buildable plugins enabled in several profiles.
-
-    uv rejects multiple workspace members with the same project name. Profile-local
-    clones of one plugin are valid inputs, but divergent clones are ambiguous and
-    must fail closed instead of selecting one silently. Prefer the seed lock's
-    existing editable member: uv reads its source before updating the lock, so
-    choosing an earlier profile's clone would strand that recorded source path.
-    """
-    import re
-    import tomllib
-
-    selected: list[tuple[Path, Path]] = []
-    buildable: dict[str, tuple[str, Path]] = {}
-    ordered = sorted(entries.items(), key=lambda row:
-                     f"plugin-sources/{_member_key(row[0])}" not in preferred_members)
-    for identity, source in ordered:
-        declaration = read_python_declaration(source)
-        pyproject = declaration.pyproject
-        if pyproject is None:
-            selected.append((identity, source))
-            continue
-        document = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))
-        is_buildable = ("build-system" in document
-                        or document.get("tool", {}).get("uv", {}).get("package") is True)
-        name = document.get("project", {}).get("name")
-        if not is_buildable or not isinstance(name, str) or not name.strip():
-            selected.append((identity, source))
-            continue
-        normalized = re.sub(r"[-_.]+", "-", name).lower()
-        stamp = _member_content_stamp(source)
-        prior = buildable.get(normalized)
-        if prior is None:
-            buildable[normalized] = (stamp, identity)
-            selected.append((identity, source))
-        elif prior[0] != stamp:
-            raise InstallError(
-                "venv",
-                f"buildable plugin {name!r} differs across profiles: {prior[1]} and {identity}",
-            )
-    return selected
 
 
 # What uv reads from a metadata-only (virtual) member: it never builds one, so no other file of
@@ -320,11 +262,15 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
                for entry in declaring.values())
         else {}
     )
+    # Prefer the seed's still-selected editable before upstream folds equal copies.
+    # Sorting afterwards is too late: the locked identity may already have been dropped.
+    candidates = dict(sorted(candidates.items(), key=lambda row:
+                             f"plugin-sources/{_member_key(row[0])}" not in preferred_members))
+    candidates = _fold_identical_copies(candidates, extras, target)
     # A set: homes sharing one metadata-only plugin share its member.
     members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target)
                .relative_to(root).as_posix()
-               for identity, entry in _deduplicate_buildable_members(
-                  candidates, preferred_members=preferred_members)}
+               for identity, entry in candidates.items()}
 
     if members:
         import tomllib
@@ -827,6 +773,124 @@ def _default_member_version(document: dict) -> bool:
     return False
 
 
+def _external_path_sources(document: dict, plugin_dir: Path, identity: Path):
+    """``(spec, path)`` for each relative ``tool.uv.sources`` path outside the plugin tree.
+
+    A tree inside the plugin is copied with its member; one outside stays where the installed
+    identity points, so the member names it by that absolute *path*.
+    """
+    for sources in document.get("tool", {}).get("uv", {}).get("sources", {}).values():
+        for spec in sources if isinstance(sources, list) else [sources]:
+            if not isinstance(spec, dict) or "path" not in spec:
+                continue
+            relative = Path(spec["path"])
+            if relative.is_absolute() or (plugin_dir / relative).resolve().is_relative_to(plugin_dir.resolve()):
+                continue
+            yield spec, (identity / relative).resolve().as_posix()
+
+
+# The record a catalog install writes into each home's own copy at its root
+# (``hermes_cli.plugins_cmd_catalog.CATALOG_SIDECAR``): it carries that home's install details.
+# Every other entry the member copy keeps is a build input, whatever its name: a backend can
+# package a root dotfile (hatch ``force-include``).
+_INSTALL_RECORDS = frozenset({".hermes-catalog.json"})
+
+
+def _hash_tree_entry(h, path: Path, relative: str) -> None:
+    """Feed one entry of a member tree as its build sees it: kind, permission bits, link target or bytes.
+
+    A symlink and a file whose text is that link's target build different files, and so does a
+    file whose executable bit differs (wheels record the mode). File data is streamed: a plugin
+    can carry model weights or other assets far larger than the memory a sync has.
+    """
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        h.update(b"l\0" + relative.encode() + b"\0" + os.readlink(path).encode() + b"\0")
+    elif stat.S_ISDIR(info.st_mode):
+        h.update(b"d\0" + relative.encode() + b"\0")
+    elif stat.S_ISREG(info.st_mode):
+        h.update(f"f{stat.S_IMODE(info.st_mode):o}\0{relative}\0".encode())
+        with open(path, "rb") as data:
+            h.update(hashlib.file_digest(data, "sha256").digest())
+    else:
+        h.update(f"o{info.st_mode:o}\0{relative}\0".encode())
+
+
+def _buildable_document(entry: Path):
+    """``(declaration, pyproject document)`` for a member that keeps its declared name, else None.
+
+    Metadata-only and virtual members carry a unique ``hermes-plugin-<key>`` name and cannot collide.
+    """
+    import tomllib
+
+    declaration = read_python_declaration(entry)
+    if declaration.pyproject is None or _shared_member_inputs(declaration) is not None:
+        return None
+    document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+    if "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True:
+        return None
+    return declaration, document
+
+
+def _build_inputs_digest(identity: Path, entry: Path, declaration, document: dict, extras: Iterable[str],
+                         target: Mapping[str, str] | None) -> str:
+    """Digest of what a buildable member's build reads: its copied tree and its external path sources.
+
+    External path sources are read after the generation's projection (``_project_member_metadata``):
+    a dev group's sibling checkout resolves under each home but is pruned before the build, so it
+    must not tell two copies apart.
+    """
+    h = hashlib.sha256()
+    walk_root = long_root(entry)
+    for directory, dirs, files in os.walk(walk_root):
+        skipped = set(_member_ignored(directory, dirs + files))
+        if Path(directory) == Path(walk_root):
+            skipped |= _INSTALL_RECORDS
+        dirs[:] = sorted(set(dirs) - skipped)
+        for name in sorted(set(dirs + files) - skipped):
+            path = Path(directory) / name
+            _hash_tree_entry(h, path, path.relative_to(walk_root).as_posix())
+    _project_member_metadata(document, declaration, None, extras, target)
+    for _spec, path in _external_path_sources(document, entry, identity):
+        h.update(path.encode() + b"\0")
+    return h.hexdigest()
+
+
+def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str],
+                           target: Mapping[str, str] | None) -> dict[Path, Path]:
+    """One member for a buildable plugin that several homes hold identical copies of.
+
+    A buildable member keeps its declared ``[project].name`` (uv checks it against the metadata
+    its backend builds), so the same plugin enabled from two homes, a cloned profile's copy of
+    the default home's, put one name into the workspace twice: every ``uv lock`` failed with
+    "Two workspace members are both named" and no home's plugin dependencies could be prepared.
+    Copies with the same build inputs build the same package, so the first in selection order
+    stands for all of them; each home still loads the plugin from its own tree. Copies that
+    differ stay separate members. Only names declared more than once are compared, so a plugin
+    no other home holds is never read here.
+    """
+    from collections import Counter
+
+    from packaging.utils import canonicalize_name
+
+    buildable = {identity: found for identity, entry in candidates.items()
+                 if (found := _buildable_document(entry)) is not None}
+    names = {identity: canonicalize_name(str(document.get("project", {}).get("name", "")))
+             for identity, (_declaration, document) in buildable.items()}
+    repeated = {name for name, count in Counter(names.values()).items() if count > 1}
+    kept: dict[Path, Path] = {}
+    seen: set[tuple[str, str]] = set()
+    for identity, entry in candidates.items():
+        if names.get(identity) in repeated:
+            fingerprint = (names[identity], _build_inputs_digest(identity, entry, *buildable[identity],
+                                                                 extras, target))
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+        kept[identity] = entry
+    return kept
+
+
 def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: Iterable[str] = (),
                       target: Mapping[str, str] | None = None) -> Path:
     """Keep workspace members with their generation, not a temporary install clone.
@@ -869,18 +933,9 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
         virtual = "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True
         changed = _project_member_metadata(document, declaration, f"hermes-plugin-{key}" if virtual else None,
                                            extras, target)
-        for sources in document.get("tool", {}).get("uv", {}).get("sources", {}).values():
-            for spec in sources if isinstance(sources, list) else [sources]:
-                if not isinstance(spec, dict) or "path" not in spec:
-                    continue
-                relative = Path(spec["path"])
-                if relative.is_absolute():
-                    continue
-                resolved = (plugin_dir / relative).resolve()
-                if resolved.is_relative_to(plugin_dir.resolve()):
-                    continue  # The referenced tree was copied with this member.
-                spec["path"] = (identity / relative).resolve().as_posix()
-                changed = True
+        for spec, path in _external_path_sources(document, plugin_dir, identity):
+            spec["path"] = path
+            changed = True
         changed = _default_member_version(document) or changed
         if virtual or changed:
             import tomli_w

@@ -32,14 +32,14 @@ def engine_tool_defs(agent) -> list:
 
 def _session_tool_defs(agent, definitions) -> list:
     """Re-reading the registry must not bypass the session's tool exclusions."""
-    from toolsets import agent_tool_surface
+    from tools.toolsets import agent_tool_surface
 
     return agent_tool_surface(agent, definitions)
 
 
 def catalog_tool_defs(agent) -> list:
     """Registry catalog plus only the engine names owned by THIS agent."""
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
 
     definitions = list(get_tool_definitions(
         enabled_toolsets=getattr(agent, "enabled_toolsets", None),
@@ -55,8 +55,8 @@ def catalog_tool_defs(agent) -> list:
 
 def inject_engine_tools(agent, tools_list: list, name_set: set) -> set:
     """Stage engine routing names and reassemble the complete deferred catalog."""
-    from model_tools import get_tool_definitions
-    from tools.tool_search import assemble_tool_defs, load_config_readonly
+    from tools.schemas import get_tool_definitions
+    from tools.deferral import assemble_tool_defs, load_config_readonly
 
     engine_defs = engine_tool_defs(agent)
     if not engine_defs:
@@ -88,7 +88,7 @@ def inject_engine_tools(agent, tools_list: list, name_set: set) -> set:
 
 def dispatch_catalog_read(agent, args, ctx, *, name):
     """Shared sequential/concurrent inline bridge reads, with session identity intact."""
-    from tools import tool_search
+    from tools import deferral as tool_search
     from tools.managed_gateway_identity import CallRef
 
     dispatch = {"tool_search": tool_search.dispatch_tool_search,

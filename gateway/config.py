@@ -580,8 +580,7 @@ def merge_deny_toolsets(
     The two lists are validated against their own config location, so a typo in the global list is
     reported once per process instead of once per chat that happens to resolve it.
     """
-    from toolsets import validate_toolset
-    from model_tools import _LEGACY_TOOLSET_MAP
+    from tools.toolsets import validate_toolset, _LEGACY_TOOLSET_MAP
 
     global_list = _normalise_deny_toolsets(global_names)
     channel_list = _normalise_deny_toolsets(channel_names)

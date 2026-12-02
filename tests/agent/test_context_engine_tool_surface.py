@@ -31,7 +31,7 @@ def test_catalog_and_session_surface_keep_variants_and_session_drops(monkeypatch
     )
     definitions = [schema(n) for n in ("delegate_task", "skill_manage", "manage_connections")]
     original = deepcopy(definitions)
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: definitions)
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: definitions)
     session = module._session_tool_defs(agent, iter(definitions))
     catalog = module.catalog_tool_defs(agent)
     assert [td["function"]["name"] for td in session] == ["delegate_task", "skill_manage"]
@@ -47,18 +47,18 @@ def test_catalog_and_session_surface_keep_variants_and_session_drops(monkeypatch
 
 def test_deferred_scope_refreshes_registry_without_losing_owned_engine_tools(monkeypatch):
     from agent.tool_executor import _tool_search_scoped_names
-    from tools.tool_search import ToolSearchConfig
+    from tools.deferral import ToolSearchConfig
 
     agent = SimpleNamespace(
         enabled_toolsets=["context_engine", "mcp-probe"], disabled_toolsets=[],
         context_compressor=SimpleNamespace(get_tool_schemas=lambda: [schema("engine_lookup")]),
         _context_engine_tool_names={"engine_lookup"},
     )
-    monkeypatch.setattr("tools.tool_search.load_config_readonly", lambda: ToolSearchConfig.from_raw({
+    monkeypatch.setattr("tools.deferral.load_config_readonly", lambda: ToolSearchConfig.from_raw({
         "defer": ["engine_lookup", "registry_lookup"],
     }))
     definitions = []
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: list(definitions))
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: list(definitions))
     assert _tool_search_scoped_names(agent) == {"engine_lookup"}
     definitions.append(schema("registry_lookup"))
     assert _tool_search_scoped_names(agent) == {"engine_lookup", "registry_lookup"}
