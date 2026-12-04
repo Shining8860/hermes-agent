@@ -33,11 +33,18 @@ minimumReleaseAge: 20160
 # minimumReleaseAgeExcludePrune stays off: it would run on every install and rewrite this tracked
 # file on users' machines.
 minimumReleaseAgeExclude:
+  - cross-spawn@7.1.0  # Security fix GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh; exact pin, not a global age bypass.
+  - minimatch@11.0.8  # Security fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4; existing minimatch 10 consumers are regression-tested.
+  - ws@8.23.0  # Security fix GHSA-37g9-w4hg-h9qr; existing ws 8 consumers only.
+  - react-router@8.5.1  # Security fixes GHSA-2rq8-3rm6-2w8f and GHSA-qhgm-jj2j-75wj.
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  cross-spawn@^7: 7.1.0
+  minimatch@^10: 11.0.8
+  ws@^8: 8.23.0
   lodash: 4.18.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.0.12
