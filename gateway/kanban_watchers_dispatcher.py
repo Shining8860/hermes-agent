@@ -288,7 +288,9 @@ class _KanbanDispatcher:
             # HERMES_KANBAN_DB every enumerated slug must resolve to the pinned
             # file, or the dispatcher reads per-slug DBs nobody writes.
             from hermes_cli import kanban_db as _kb
-            with _kb.pin_first_board_resolution():
+            # Same scope the auto-decompose tick installs: the hook fired by
+            # dispatch_once runs off-turn, where get_secret fails closed (#151126).
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = _kbc().connect(board=slug)
                 return _kbd().dispatch_once(conn, board=slug, **kwargs)
         except Exception as exc:
@@ -402,14 +404,17 @@ def _default_profile_secret_scope():
     The gateway tick explicitly binds its selected owner inside the fresh
     process-service context. Direct legacy callers without an owner scope use
     the launch home. The decomposer's auxiliary config and credentials must
-    resolve through that same home. No-op for single-profile gateways.
+    resolve through that same home. A single-profile tick binds nothing but
+    enters as a ``launch_body``: if multiplexing starts mid-tick, reads keep
+    resolving the launch profile's keys instead of raising ``UnscopedSecretError``.
     """
     from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
     from hermes_constants import get_hermes_home
-    from tui_gateway.launch_profile_policy import owner_secret_scope
+    from tui_gateway.launch_profile_policy import launch_body, owner_secret_scope
 
     if not is_multiplex_active():
-        yield
+        with launch_body():
+            yield
         return
     token = set_secret_scope(owner_secret_scope(Path(get_hermes_home())), profile_home=str(get_hermes_home()))
     try:

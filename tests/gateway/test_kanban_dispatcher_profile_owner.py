@@ -132,7 +132,7 @@ def test_owner_thread_drops_request_context_but_keeps_owner_scope(profile_fleet)
     from gateway.kanban_watchers_common import _to_thread_process_service
     from hermes_constants import get_hermes_home
     from hermes_cli import kanban_db as kb
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
 
     runner = _runner(profile_fleet)
     try:
