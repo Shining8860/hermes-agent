@@ -411,8 +411,12 @@ async def test_a_message_during_a_refusal_after_the_owner_finished_keeps_the_hel
 
     def member(user_id):
         return adapter.build_source(chat_id="group:g1", chat_type="group", user_id=user_id)
-    owner = await _busy_owner(monkeypatch, adapter, member("+155****0001"),
-                              GatewayConfig(group_sessions_per_user=False), busy_text_mode="queue",
+
+    owner_source = member("+155****0001")
+    # The group allowlist admits both senders. Restrict /stop to the owner.
+    adapter.config.extra["group_allow_admin_from"] = [owner_source.user_id]
+    config = GatewayConfig(group_sessions_per_user=False, platforms={adapter.platform: adapter.config})
+    owner = await _busy_owner(monkeypatch, adapter, owner_source, config, busy_text_mode="queue",
                               busy_text_timing=(5.0, 10.0))
     executed = owner.runner._handle_message_with_agent
     texts = []
@@ -432,14 +436,15 @@ async def test_a_message_during_a_refusal_after_the_owner_finished_keeps_the_hel
             await reply_gate.wait()
         return await dispatch(event)
     adapter.set_message_handler(gated)
-    stop = asyncio.create_task(adapter.handle_message(MessageEvent(text="/stop", source=member("+155****0002"),
-                                                                   message_id="S")))
+    stop_event = MessageEvent(text="/stop", source=member("+155****0002"), message_id="S")
+    stop = asyncio.create_task(adapter.handle_message(stop_event))
     await asyncio.wait_for(replying.wait(), 5)
     settled = asyncio.create_task(owner.settle(2))  # the owner's turn A ends during the refusal
     await async_wait_until(lambda: adapter._session_task_is_stale(owner.key), timeout=5)
     await adapter.handle_message(MessageEvent(text="Z", source=member("+155****0002"), message_id="Z"))
     reply_gate.set()
     await asyncio.wait_for(stop, 5)
+    assert not stop_event._interrupt_accepted
     await async_wait_until(lambda: "B" in texts, timeout=15, what="the held burst B to run")
     await asyncio.wait_for(settled, 15)
     burst.cancel()

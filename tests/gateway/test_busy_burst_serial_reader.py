@@ -169,11 +169,17 @@ async def test_held_burst_survives_a_refused_stop_in_a_shared_group(monkeypatch,
 
     def member(user_id):
         return adapter.build_source(chat_id='group:g1', chat_type='group', user_id=user_id)
-    owner = await _busy_owner(monkeypatch, adapter, member('+155****0001'),
-                              GatewayConfig(group_sessions_per_user=False), busy_text_mode='queue')
+
+    owner_source = member('+155****0001')
+    # The group allowlist admits both senders. Restrict /stop to the owner.
+    adapter.config.extra['group_allow_admin_from'] = [owner_source.user_id]
+    config = GatewayConfig(group_sessions_per_user=False, platforms={adapter.platform: adapter.config})
+    owner = await _busy_owner(monkeypatch, adapter, owner_source, config, busy_text_mode='queue')
     await adapter.handle_message(MessageEvent(text='B', source=member('+155****0001'), message_id='B'))
     assert owner.key in adapter._shared_bursts
-    await adapter.handle_message(MessageEvent(text='/stop', source=member(sender), message_id='S'))
+    stop = MessageEvent(text='/stop', source=member(sender), message_id='S')
+    await adapter.handle_message(stop)
+    assert stop._interrupt_accepted is (sender == owner_source.user_id)
     assert await owner.settle(1 + len(runs)) == runs
 
 
