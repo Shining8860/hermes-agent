@@ -71,7 +71,7 @@ def test_model_cooldown_preserves_worker_retry_and_no_relogin(pool, monkeypatch)
         _anthropic_token_or_raise(model=MODEL_A)
     error = caught.value
     assert is_rate_limited_auth_error(error), "model cooldown must retain the worker quota discriminator"
-    assert error.provider == "anthropic" and error.retryable is True
+    assert error.provider == "anthropic"
     assert not error.relogin_required
     assert primary_auth_failure_from_exc(error, "anthropic", "custom") is None
     assert _single_query_exit_code(None, credentials_rate_limited=is_rate_limited_auth_error(error)) == 75

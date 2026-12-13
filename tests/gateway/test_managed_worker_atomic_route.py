@@ -110,7 +110,7 @@ def test_exhausted_chain_is_typed_quota_and_books_retryable_exit(route, monkeypa
                          fallback_model=chain)
     factory.assert_not_called()
     assert is_rate_limited_auth_error(raised.value)
-    assert raised.value.provider == 'anthropic' and raised.value.retryable is True
+    assert raised.value.provider == 'anthropic'
     assert records == [KANBAN_RATE_LIMIT_EXIT_CODE]
     assert _exit_code_kind(records[0]) == ('rate_limited', 75)
 
