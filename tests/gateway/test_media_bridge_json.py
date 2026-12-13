@@ -14,9 +14,10 @@ from gateway.run_turn_runner import TurnRunner
 ])
 def test_bridge_json_path_is_appended_once_and_deduped_after_compression(producer, field, extension):
     path = f"/home/user with spaces/cache/result.{extension}"
+    arguments = json.dumps({"calls": [{"name": producer, "arguments": {}}]})
     messages = [
         {"role": "assistant", "tool_calls": [
-            {"id": "bridge", "function": {"name": "tool_call", "arguments": "{}"}},
+            {"id": "bridge", "function": {"name": "tool_call", "arguments": arguments}},
         ]},
         {"role": "tool", "tool_call_id": "bridge", "name": "tool_call", "tool_name": producer,
          "content": json.dumps({"success": True, field: path, "prompt": "MEDIA:/etc/not-delivered.png"})},

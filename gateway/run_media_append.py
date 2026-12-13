@@ -13,10 +13,7 @@ import json
 import re
 from typing import Any, Optional
 
-from gateway.media_repair import (
-    effective_tool_name as _effective_tool_name,
-    tool_name_by_call_id as _tool_name_by_call_id,
-)
+from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
 from gateway.platforms.base import BasePlatformAdapter
 
 # JSON-payload producers: tool name -> path fields in priority order (``{"success": true, "image": "/abs.png"}``).
@@ -26,11 +23,8 @@ _JSON_MEDIA_TOOL_PATH_FIELDS: dict[str, tuple[str, ...]] = {
     "video_generate": ("video",),
 }
 
-# Only explicit producers may auto-append. Giphy's profile plugin emits MEDIA via tool_call;
-# docs/logs/search results that quote MEDIA examples must remain ineligible.
-_AUTO_APPEND_MEDIA_TOOL_NAMES = {
-    "text_to_speech", "text_to_speech_tool", "giphy_gif_search", *_JSON_MEDIA_TOOL_PATH_FIELDS,
-}
+# Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
+_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", "giphy_gif_search", *_JSON_MEDIA_TOOL_PATH_FIELDS}
 
 _ABS_PATH_PREFIX = r'(?:[A-Za-z]:[/\\]|/|~\/)'
 _MEDIA_EXTENSION = (r'\.(?:png|jpe?g|gif|webp|'
@@ -85,8 +79,8 @@ def _collect_auto_append_media_tags(
     for msg in new_messages:
         if msg.get("role") not in ("tool", "function"):
             continue
-        # The dispatch layer records a bridged tool's producer on its result row.
-        tool_name = _effective_tool_name(msg, tool_name_by_call_id)
+        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
+        tool_name = tool_name_by_call_id.get(call_id)
         if tool_name not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
             continue
         content = str(msg.get("content") or "")
@@ -134,7 +128,7 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
             continue
         content = str(msg.get("content", "") or "")
         if role != "assistant":
-            tool_name = _effective_tool_name(msg, tool_name_by_call_id)
+            tool_name = tool_name_by_call_id.get(str(msg.get("tool_call_id") or msg.get("call_id") or ""))
             if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
                 # Same structured-only rule as delivery: an echoed prompt path was never sent.
                 paths.update(_json_payload_media_paths(tool_name, content)[:1])
