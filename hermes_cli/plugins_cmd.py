@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
+from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -186,11 +188,14 @@ def _config_str(*keys: str, default: str) -> str:
 
 
 def _write_config_value(section: str, key: str, value: Any) -> None:
-    """Persist ``config[section][key] = value`` to config.yaml (creating the section)."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    config.setdefault(section, {})[key] = value
-    save_config(config)
+    """Persist ``config[section][key] = value`` to config.yaml via key-level write."""
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
+
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"{section}.{key}", value)
 
 
 def _scan_on_install_enabled() -> bool:
@@ -428,10 +433,16 @@ def _looks_like_plugin_dir(target: Path) -> bool:
 
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
-    never overwriting an existing file so reinstall keeps user config."""
+    never overwriting an existing file so reinstall keeps user config. A symlinked example or
+    destination is skipped: copying through it would read or write outside the plugin directory."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
+        if example_file.is_symlink() or real_path.is_symlink():
+            from rich.markup import escape
+            console.print(f"[yellow]Warning:[/yellow] Skipped {escape(example_file.name)}: "
+                          f"{escape(real_name)} or its example is a symlink", emoji=False)
+            continue
         if real_path.exists():
             continue
         try:
@@ -488,10 +499,17 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
 
 
 def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
-    """``No plugin named ...`` with the exact-name rule and the two commands that resolve it."""
+    """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
+    entries = _discover_all_plugins()
+    from hermes_cli.left_core_migration import moved_plugin_hint
+    identities = _selection_identities(entries)
+    ambiguous = [entry for entry in entries if name in identities[entry[5]]]
+    if len(ambiguous) > 1:
+        listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
+        return (f"[red]Ambiguous plugin name '{name}'.[/red] Matches multiple plugins: {listing}. "
+                f"Use the full key (e.g. `{ambiguous[0][5]}`).")
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
-    from hermes_cli.left_core_migration import moved_plugin_hint
     if moved := moved_plugin_hint(name):
         return f"[red]No plugin named '{name}'.[/red] {moved}"
     return (f"[red]No plugin named '{name}'.[/red] Run `hermes plugins list` to see the exact names "
@@ -755,14 +773,28 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
 def _find_plugin_entry(name: str) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
-    entry for a canonical key or manifest name; else a bare leaf (``exa`` ->
-    ``web/exa``) only when unique; else the catalog name the plugin was installed under.
+    entry for an exact canonical key first; else a unique alias (manifest, directory, leaf or legacy
+    key); else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
     entries = _discover_all_plugins()
     from hermes_cli.plugins_manifest import plugin_selection_owners
-    owners = plugin_selection_owners(_selection_identities(entries))
+    identities = _selection_identities(entries)
+    owners = plugin_selection_owners(identities)
     if name in owners:
-        return next((entry for entry in entries if entry[5] == owners[name]), None)
+        owner = owners[name]
+        matches = [e for e in entries if name in identities[e[5]]]
+        if owner is None:
+            logger.warning(
+                "Ambiguous plugin name '%s' matches multiple directories: %s",
+                name, ", ".join(f"{e[5]} ({e[4]})" for e in matches),
+            )
+            return None
+        if sum(e[0] == name for e in matches) > 1:
+            logger.warning(
+                "Multiple plugins declare manifest name '%s' (%s); using exact key '%s'",
+                name, ", ".join(f"{e[5]} ({e[4]})" for e in matches), owner,
+            )
+        return next((entry for entry in entries if entry[5] == owner), None)
     target = _catalog_installed_dir(name)
     return next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
                 None)
@@ -871,7 +903,8 @@ def _read_manifest_info(d: Path, prefix: str):
     # A portable package keeps the name it declares; a native manifest is keyed by its directory.
     portable = manifest_file is None
     key = f"{prefix}/{d.name}" if prefix else (name if portable else d.name)
-    return name, manifest.get("version", ""), manifest.get("description", ""), key
+    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
+    return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -975,17 +1008,20 @@ def _category_active_names() -> set:
 
 
 def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, source: str = "",
-                   dir_path=None, active: frozenset | set = frozenset()) -> str:
+                   dir_path=None, active: frozenset | set = frozenset(), keys=None) -> str:
     """User-facing activation state for a plugin name or key. Mirrors ``gate_manifest``: an explicit
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
     (*active*, see :func:`_category_active_names`)."""
     from hermes_cli.plugin_identity import _SelectionIdentity, plugin_identity_names, plugin_listed, plugin_selection_owners
-    identities = _selection_identities(_discover_all_plugins())
     key = key or name
-    claimed = plugin_identity_names(key, name, Path(dir_path).name if dir_path else None)
-    identities.setdefault(key, claimed)
-    names = _SelectionIdentity(claimed, key, plugin_selection_owners(identities))
+    claimed = plugin_identity_names(key, name, Path(dir_path).name if dir_path else None, keys or ())
+    # A listing already supplies canonical keys. Resolve the full inventory only for a relevant alias.
+    names = {key}
+    if (claimed - {key}) & (enabled | disabled | active):
+        identities = _selection_identities(_discover_all_plugins())
+        identities.setdefault(key, claimed)
+        names = _SelectionIdentity(claimed, key, plugin_selection_owners(identities))
     if plugin_listed(names, disabled, disabled=True):
         return "disabled"
     if plugin_listed(names, enabled) or names & active:
@@ -1000,7 +1036,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
 
 # memory.provider ("" = built-in) and context.engine config accessors.
 _get_current_memory_provider = functools.partial(_config_str, "memory", "provider", default="")
-_get_current_context_engine = functools.partial(_config_str, "context", "engine", default="compressor")
+def _get_current_context_engine() -> str:
+    """``context.engine`` as the loader takes it: the legacy ``default`` placeholder reads as the built-in."""
+    return normalize_engine_name(_config_str("context", "engine", default="compressor"))
+
+
 _save_memory_provider = functools.partial(_write_config_value, "memory", "provider")
 _save_context_engine = functools.partial(_write_config_value, "context", "engine")
 

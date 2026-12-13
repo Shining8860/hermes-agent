@@ -56,19 +56,26 @@ def plugin_identity(key: str, name: str = "") -> frozenset[str]:
     return frozenset(n for n in (key, name or key, *legacy_plugin_keys(key)) if isinstance(n, str) and n.strip())
 
 
-def manifest_identity(manifest) -> frozenset[str]:
+def manifest_identity(manifest, keys=()) -> frozenset[str]:
     """:func:`plugin_identity` of a discovered manifest."""
     key = manifest.key or manifest.name
-    claimed = plugin_identity_names(key, manifest.name, Path(manifest.path).name if manifest.path else None)
+    claimed = plugin_identity_names(key, manifest.name, Path(manifest.path).name if manifest.path else None, keys)
     owners = manifest.selection_owners
     if owners is None:
         owners = plugin_selection_owners({key: claimed})
     return _SelectionIdentity(claimed, key, owners)
 
 
-def plugin_identity_names(key: str, name: str, installed_dir: Optional[str] = None) -> set[str]:
-    """Spellings an installed plugin may claim, before collision resolution."""
-    return {key, key.rsplit("/", 1)[-1], *plugin_identity(key, name)} | ({installed_dir} if installed_dir else set())
+def keyed_identity(key: str, name: str, keys) -> frozenset[str]:
+    """A different winner's exact key cannot be claimed as a manifest or left-core alias."""
+    return frozenset(n for n in plugin_identity(key, name) if n == key or n not in keys)
+
+
+def plugin_identity_names(key: str, name: str, installed_dir: Optional[str] = None, keys=()) -> set[str]:
+    """Spellings this plugin may claim before resolving collisions between aliases."""
+    names = set(keyed_identity(key, name, keys))
+    names.update(n for n in (key.rsplit("/", 1)[-1], installed_dir) if n and n not in keys)
+    return names
 
 
 def plugin_selection_owners(identities: Mapping[str, Iterable[str]]) -> dict[str, Optional[str]]:

@@ -22,7 +22,7 @@ from hermes_cli.plugins_manifest import (
     PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
     parse_manifest_file, portable_plugin_manifest, plugin_identity_names, plugin_selection_owners,
 )
-from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, plugin_listed
+from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, manifest_identity, plugin_listed
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -264,25 +264,22 @@ def plugins_in_both_lists() -> list[str]:
     config read and name matching (path key, bare leaf, manifest name)."""
     winners = resolve_manifest_winners(collect_directory_manifests())
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    return [key for key, manifest in winners.items() if gate_manifest(manifest, disabled, enabled).error == IN_BOTH_LISTS]
+    return [key for key, manifest in winners.items()
+            if gate_manifest(manifest, disabled, enabled, frozenset(winners)).error == IN_BOTH_LISTS]
 
 
 def gate_manifest(
-    manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]]
+    manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
 ) -> ManifestGate:
     """Decide how one winning manifest is handled. Gate order matters: legacy relay refusal, explicit disable,
     category-owned kinds (exclusive / model-provider), bundled auto-loads (backend now, platform deferred),
-    then ``plugins.enabled`` opt-in (path-derived key or legacy bare name)."""
+    then ``plugins.enabled`` opt-in (path-derived key or legacy bare name). *keys* are every winner's registry
+    key: a list entry that is another winner's exact key never names this one by its manifest name."""
     lookup_key = manifest_key(manifest)
-    owners = manifest.selection_owners
     installed_dir = Path(manifest.path).name if manifest.path else None
-    if owners is None:
-        owners = plugin_selection_owners({lookup_key: plugin_identity_names(lookup_key, manifest.name, installed_dir)})
+    # Relay refusal checks even shadowed names; list selection uses only this winner's aliases.
     claimed = plugin_identity_names(lookup_key, manifest.name, installed_dir)
-    names = {name for name in claimed if owners.get(name) == lookup_key}
-    # An ambiguous alias cannot grant a load, but an unresolved deny must keep its veto.
-    denied_names = names | {name for name in claimed if owners.get(name) is None}
-
+    names = manifest_identity(manifest, keys)
 
     def _placeholder(error: Optional[str], level: int, message: str, *args, enabled: bool = False) -> ManifestGate:
         return ManifestGate("placeholder", enabled=enabled, error=error, log=(level, message, lookup_key, *args))
@@ -294,8 +291,8 @@ def gate_manifest(
             f"plugins.toml, or use {RELAY_PLUGINS_CONFIG_ENV} for an explicit user-file override"
         )
         return _placeholder(error, logging.WARNING, "Refusing to load removed Hermes Relay plugin '%s'; %s", error)
-    if denied_names & disabled:
-        if enabled and names & enabled:
+    if plugin_listed(names, disabled, disabled=True):
+        if plugin_listed(names, enabled):
             # Contradictory config (#131980): the disable wins, but a silent DEBUG skip hides the
             # conflict — the plugin "loads nowhere" while plugins.enabled still lists it. Fail loud.
             return _placeholder(
