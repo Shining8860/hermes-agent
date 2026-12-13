@@ -1,8 +1,21 @@
 """HermesOps eager tools stay direct while sibling plugin tools remain deferred."""
 import json
+from types import SimpleNamespace
 
 from tools import deferral
 from tools.registry import registry
+
+
+def test_missing_eager_setting_keeps_explicit_deferral(monkeypatch):
+    name = "overlay_deferred_probe"
+    definitions = [{"type": "function", "function": {"name": name}}]
+    deferred = frozenset({name})
+    config = SimpleNamespace(effective_defer_tools=deferred, enabled="off", threshold_pct=10)
+    monkeypatch.setattr(deferral, "load_config_readonly", lambda: config)
+    assert deferral.is_deferrable_tool_name(name, deferred)
+    assert deferral.classify_tools(definitions, deferred) == ([], definitions)
+    monkeypatch.setattr(deferral, "load_config", lambda: config)
+    assert deferral.assemble_tool_defs(definitions).deferred_count == 1
 
 
 def test_eager_config_controls_surface_catalog_and_bridge(monkeypatch):

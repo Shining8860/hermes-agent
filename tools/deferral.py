@@ -457,6 +457,11 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
+def _eager_tools(config: ToolSearchConfig) -> frozenset[str]:
+    # Config views without the overlay's optional eager list keep normal deferral.
+    return getattr(config, "eager_tools", frozenset())
+
+
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None,
                             eager_tools: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
@@ -465,7 +470,7 @@ def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None,
     if name in BRIDGE_TOOL_NAMES:
         return False
     if eager_tools is None:
-        eager_tools = load_config_readonly().eager_tools
+        eager_tools = _eager_tools(load_config_readonly())
     if name in eager_tools:
         return False
     if defer_tools is not None and name in defer_tools:
@@ -497,7 +502,7 @@ def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozen
     visible: list[dict[str, Any]] = []
     deferrable: list[dict[str, Any]] = []
     if eager_tools is None:
-        eager_tools = load_config_readonly().eager_tools
+        eager_tools = _eager_tools(load_config_readonly())
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
             (deferrable if is_deferrable_tool_name(name, defer_tools, eager_tools) else visible).append(td)
@@ -666,7 +671,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, config.eager_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, _eager_tools(config))
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):
