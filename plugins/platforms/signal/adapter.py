@@ -852,6 +852,7 @@ class SignalAdapter(BasePlatformAdapter):
         """Typed failure for a failed transport round-trip: ``retryable`` for the retry owner,
         ``error_kind='transient'``, and ``delivery_uncertain`` IFF a re-send could duplicate."""
         return SendResult(success=False, error=f"{fail_error}: {exc.label}", retryable=True,
+                          raw_response={"delivery_uncertain": exc.delivery_uncertain},
                           delivery_uncertain=exc.delivery_uncertain, error_kind="transient")
 
     async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
@@ -912,7 +913,8 @@ class SignalAdapter(BasePlatformAdapter):
                     # duplicate them (base's ordinary retry re-sends `content`), so mark the partial and
                     # hand the failure to the retry owner as ambiguous-by-construction.
                     raw = err.raw_response if isinstance(err.raw_response, dict) else {}
-                    err.raw_response = {**raw, "partial_overflow": True, "chunks_sent": idx - 1,
+                    err.raw_response = {**raw, "partial_overflow": True, "delivery_uncertain": True,
+                                       "chunks_sent": idx - 1,
                                        "chunks_total": len(chunks)}
                     err.delivery_uncertain = True
                 return err

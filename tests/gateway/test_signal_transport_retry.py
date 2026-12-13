@@ -25,6 +25,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from gateway.stream_consumer import GatewayStreamConsumer
 
 SUCCESS_BODY = {
     "jsonrpc": "2.0",
@@ -118,6 +119,25 @@ class TestTextTransportRetry:
         assert result.delivery_uncertain is True
         assert "ReadTimeout" in (result.error or "")
         assert len(calls) == 1                    # no duplicate risk taken
+        assert GatewayStreamConsumer._send_failure_may_have_delivered(result)
+        assert result.raw_response["delivery_uncertain"] is True
+
+    @pytest.mark.asyncio
+    async def test_stream_distinguishes_connect_timeout_from_partial_delivery(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        handler, calls = _recording_handler([
+            httpx.ConnectTimeout("connect timed out"), (200, SUCCESS_BODY), httpx.ConnectTimeout("connect timed out")])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter.client = client
+            missed = await adapter.send("group:test-group", "hello")
+            assert not GatewayStreamConsumer._send_failure_may_have_delivered(missed)
+            monkeypatch.setattr(adapter, "MAX_MESSAGE_LENGTH", 64)
+            partial = await adapter.send("group:test-group", "a" * 100)
+        assert len(calls) == 3
+        assert partial.raw_response["chunks_sent"] == 1
+        assert partial.delivery_uncertain is True
+        assert partial.raw_response["delivery_uncertain"] is True
+        assert GatewayStreamConsumer._send_failure_may_have_delivered(partial)
 
     @pytest.mark.asyncio
     async def test_permanently_down_daemon_is_bounded(self, monkeypatch):

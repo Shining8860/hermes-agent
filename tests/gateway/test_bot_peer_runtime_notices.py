@@ -124,7 +124,8 @@ async def test_platform_notices_and_the_inactivity_warning_skip_a_bot_peer(is_bo
     inactivity warning sent straight to the adapter both go through the one bot-peer policy."""
     from gateway.run import GatewayRunner
 
-    adapter = SimpleNamespace(send=AsyncMock(), emit_warning=AsyncMock(), config=None)
+    adapter = SimpleNamespace(_send_with_retry=AsyncMock(return_value=SimpleNamespace(success=True)),
+                              emit_warning=AsyncMock(), config=None)
     runner = object.__new__(GatewayRunner)
     runner.config = None
     runner._delivery_adapter_for = lambda source: adapter
@@ -135,7 +136,7 @@ async def test_platform_notices_and_the_inactivity_warning_skip_a_bot_peer(is_bo
     worker = SimpleNamespace(agent_warning=600, agent_timeout=1200)
     await GatewayRunner._run_agent_inactivity_warning(runner, worker, source, None)
 
-    assert adapter.send.await_count == sent and adapter.emit_warning.await_count == sent
+    assert adapter._send_with_retry.await_count == sent and adapter.emit_warning.await_count == sent
 
 
 
