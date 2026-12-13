@@ -86,12 +86,15 @@ def test_primary_and_model_cooldown_adopt_only_the_resolved_route(route, monkeyp
     assert recovered['model'] == MODEL and recovered['api_key'] == PRIMARY
 
 
-@pytest.mark.parametrize('chain', [[], [{'provider': 'anthropic', 'model': MODEL}]])
+@pytest.mark.parametrize('chain', [[], [{'provider': 'anthropic', 'model': MODEL}],
+                                   pytest.param(CHAIN, id='healthy-fallback')])
 def test_exhausted_chain_is_typed_quota_and_books_retryable_exit(route, monkeypatch, chain):
+    """Kanban must park even with a healthy fallback that a chat worker would adopt."""
     from agent.managed_worker import _construct_agent
     from gateway import session_kanban
     from gateway.session_policy import restore_policy
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
     from hermes_cli.kanban_db_dispatch import _exit_code_kind
     frame, cooldown, _ = route
     cooldown()
@@ -108,7 +111,7 @@ def test_exhausted_chain_is_typed_quota_and_books_retryable_exit(route, monkeypa
     factory.assert_not_called()
     assert is_rate_limited_auth_error(raised.value)
     assert raised.value.provider == 'anthropic' and raised.value.retryable is True
-    assert records == [75]
+    assert records == [KANBAN_RATE_LIMIT_EXIT_CODE]
     assert _exit_code_kind(records[0]) == ('rate_limited', 75)
 
 
@@ -119,7 +122,7 @@ def test_fallback_recomputes_fast_overrides_and_preserves_provider_body(route, m
     config.setdefault('agent', {})['service_tier'] = 'priority'
     frame['policy']['config_json'] = json.dumps(config)
     provider_body = {'extra_body': {'fixture': True}}
-    monkeypatch.setattr(construct, 'route_runtime', lambda *a: (
+    monkeypatch.setattr(construct, 'route_runtime', lambda *a, fallback=True: (
         {'provider': 'openai-codex', 'api_key': FALLBACK, 'base_url': 'https://chatgpt.com/backend-api/codex',
          'api_mode': 'codex_responses', 'request_overrides': provider_body},
         {'provider': 'openai-codex', 'model': 'fallback-model'}))
@@ -142,7 +145,8 @@ def test_fallback_overwrites_wire_pool_and_model_specific_overrides(route, monke
                'base_url': 'https://chatgpt.com/backend-api/codex', 'api_mode': 'codex_responses',
                'credential_pool': pool, 'request_overrides': {'reasoning': {'effort': 'low'}},
                'command': 'fixture-command', 'args': ['fixture-arg']}
-    monkeypatch.setattr(construct, 'route_runtime', lambda *a: (runtime, {'provider': 'openai-codex', 'model': 'fallback-model'}))
+    monkeypatch.setattr(construct, 'route_runtime', lambda *a, fallback=True: (
+        runtime, {'provider': 'openai-codex', 'model': 'fallback-model'}))
     built = _execute(frame, monkeypatch)
     assert built['model'] == 'fallback-model'
     for key, value in runtime.items():

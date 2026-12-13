@@ -206,7 +206,9 @@ def worker_route(policy, construct):
     frozen, model = policy.effective()
     if 'fallback_model' in construct:
         frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None}
-    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
+    # Kanban must book a primary cooldown before construction; pinning at turn start is too late.
+    runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'],
+                                            fallback=policy.kanban_json is None)
     if construct['api_key'] is not None and fallback_entry is not None:
         return {}
     selection = fallback_entry or frozen.get('model') or {}
