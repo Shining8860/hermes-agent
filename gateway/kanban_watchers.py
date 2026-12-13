@@ -305,7 +305,8 @@ class GatewayKanbanWatchersMixin:
                     # Same agreement for the concurrency caps — an edit to
                     # kanban.max_in_progress must apply without a restart, which
                     # is what strands in-flight workers.
-                    await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
+                    # The raw file and its version must belong to the same owner as the loader.
+                    await _to_thread_process_service(owner.run, dispatcher.refresh_caps, _load_config)
                     # See #49638.
                     if _ad_enabled:
                         await _to_thread_process_service(owner.run, dispatcher.auto_decompose_tick, _ad_per_tick)

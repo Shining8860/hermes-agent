@@ -99,7 +99,9 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
 def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path, monkeypatch, caplog):
     """Drives the real watcher loop; a method the loop never calls would fail here."""
     cfg_path = _home(tmp_path, monkeypatch, "kanban:\n  max_in_progress: 3\n")
-    kanban_cfg = load_config().get("kanban", {})
+    # Exercise the real boot: it binds the dispatcher's owner as well as the loader.
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(cfg_path.parent))
+    monkeypatch.delenv("HERMES_KANBAN_DISPATCH_IN_GATEWAY", raising=False)
     seen: dict = {"caps": []}
 
     class _RecordingDispatcher(kwd._KanbanDispatcher):
@@ -126,8 +128,6 @@ def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path,
 
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._running = True
-    runner._kanban_dispatcher_boot = lambda: (load_config, kb, kanban_cfg)
-    runner._release_kanban_dispatcher_lock = lambda: None
 
     async def _no_wait(interval):
         return None

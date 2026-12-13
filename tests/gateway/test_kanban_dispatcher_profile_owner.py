@@ -222,12 +222,22 @@ def test_real_empty_board_ticks_write_only_in_selected_owner_scope(profile_fleet
 
     kb.init_db(board='default')
     real_dispatch_once = kbd.dispatch_once
+
+    def set_caps(name, **caps):
+        path = profile_fleet[name] / 'config.yaml'
+        data = json.loads(path.read_text())
+        data['kanban'].update(caps)
+        path.write_text(json.dumps(data))
+
+    # A launch-only cap missing from the owner's file must not invalidate an owner edit.
+    set_caps('default', max_spawn=1)
+    set_caps('silas', max_in_progress=3)
     seen = []
     runner = _runner(profile_fleet)
     runner._running = True
 
     def record_tick(conn, **kwargs):
-        seen.append((get_hermes_home(), get_secret('HERMES_DISPATCH_TEST')))
+        seen.append((get_hermes_home(), get_secret('HERMES_DISPATCH_TEST'), kwargs['max_in_progress']))
         return real_dispatch_once(conn, **kwargs)
 
     async def no_delay(delay):
@@ -237,6 +247,8 @@ def test_real_empty_board_ticks_write_only_in_selected_owner_scope(profile_fleet
 
     async def stop_after_two(interval):
         tick_intervals.append(interval)
+        if len(tick_intervals) == 1:
+            set_caps('silas', max_in_progress=12)
         if len(tick_intervals) >= 2:
             runner._running = False
 
@@ -245,5 +257,5 @@ def test_real_empty_board_ticks_write_only_in_selected_owner_scope(profile_fleet
     monkeypatch.setattr(kbd, 'reap_worker_zombies', list)
     monkeypatch.setattr(kbd, 'dispatch_once', record_tick)
     asyncio.run(runner._kanban_dispatcher_watcher())
-    assert seen == [(profile_fleet['silas'], 'silas')] * 2
+    assert seen == [(profile_fleet['silas'], 'silas', cap) for cap in (3, 12)]
     assert not runner._owns_kanban_dispatcher_lock()
