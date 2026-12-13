@@ -76,6 +76,7 @@ def _make_runner(session_db=None):
     adapter = MagicMock()
     adapter.config = runner.config.platforms[Platform.TELEGRAM]  # the receiving bot's own extra
     adapter.send = AsyncMock()
+    adapter._send_with_retry = AsyncMock(return_value=SimpleNamespace(success=True))
     adapter.send_image_file = AsyncMock()
     adapter._bot = None
     adapter._create_dm_topic = AsyncMock(return_value=None)

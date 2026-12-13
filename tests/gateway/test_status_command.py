@@ -66,6 +66,7 @@ def _make_runner(session_entry: SessionEntry, *, platform: Platform = Platform.T
     )
     adapter = MagicMock()
     adapter.send = AsyncMock()
+    adapter._send_with_retry = AsyncMock(return_value=SimpleNamespace(success=True))
     runner.adapters = {platform: adapter}
     runner._voice_mode = {}
     runner.hooks = SimpleNamespace(emit=AsyncMock(), loaded_hooks=False)
@@ -517,8 +518,10 @@ async def test_first_run_slack_home_channel_onboarding_uses_parent_command(monke
     result = await runner._handle_message(_make_event("hello", platform=Platform.SLACK))
 
     assert result == "ok"
-    runner.adapters[Platform.SLACK].send.assert_awaited_once()
-    onboarding = runner.adapters[Platform.SLACK].send.await_args.args[1]
+    adapter = runner.adapters[Platform.SLACK]
+    adapter.send.assert_not_awaited()
+    adapter._send_with_retry.assert_awaited_once()
+    onboarding = adapter._send_with_retry.await_args.kwargs["content"]
     assert "/hermes sethome" in onboarding
     assert "Type /sethome" not in onboarding
 
