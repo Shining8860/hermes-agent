@@ -31,6 +31,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Mapping, Optional
 
+from gateway.config import Platform
 from gateway.session_controls import _profile_label
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
@@ -135,6 +136,14 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
+def _messaging_conversation(authority, session_id) -> bool:
+    """*session_id* is a messaging platform's conversation (a channel, a group, someone's DM): a Desktop
+    opening it only reads it. Its turns come from that platform's senders, never from the person at
+    that computer, so it never becomes the conversation's device (nor reaches a child it delegates)."""
+    source = getattr(authority.sessions.get(session_id), "source", None)
+    return source is not None and source.platform != Platform.LOCAL
+
+
 def _is_off(device: Mapping[str, Any], authority) -> bool:
     """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
     ``off_profiles``): it withdraws, never grants."""
@@ -146,7 +155,7 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     session's sticky device; any other changes nothing. *route_type* is how its requests travel
     (the legacy sidecar's: ``tui_gateway/user_device_sidecar.py``)."""
     device = getattr(transport, "user_device", None)
-    if not isinstance(device, Mapping):
+    if not isinstance(device, Mapping) or _messaging_conversation(authority, session_id):
         return
     key = _key(authority, session_id)
     with _lock:
@@ -172,7 +181,12 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     with _lock:
         route = _routes.get(_key(authority, session_id))
     if route is not None:
-        return route
+        if not _messaging_conversation(authority, session_id):
+            return route
+        # ``/handoff`` moved this Desktop chat onto a messaging platform since it took the device: its
+        # turns now come from that platform's senders, so the computer lets go of it (and its children).
+        release_session_devices(authority, [session_id])
+        return None
     stream = getattr(authority.sessions.get(session_id), "event_stream", None)
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):
@@ -198,12 +212,18 @@ def _owner(turn):
     return getattr(turn, "_approval_owner", None)
 
 
+def _turn_route(turn) -> Optional[SessionDeviceRoute]:
+    """The route the turn's agent is built for, read once per turn (``None`` pinned too)."""
+    if not hasattr(turn, "_user_device_route"):
+        owner = _owner(turn)
+        turn._user_device_route = session_route(owner[0], owner[1]) if owner is not None else None
+    return turn._user_device_route
+
+
 def turn_device(turn) -> Optional[Mapping[str, Any]]:
-    """The descriptor the turn's agent is built for (``None``: no device, or not a session turn)."""
-    owner = _owner(turn)
-    if owner is None:
-        return None
-    route = session_route(owner[0], owner[1])
+    """The descriptor the turn's agent is built for (``None``: no device, or not a session turn).
+    The cache signature, the build and :func:`bind_turn` see the same device."""
+    route = _turn_route(turn)
     return route.descriptor if route is not None else None
 
 
@@ -213,13 +233,21 @@ def turn_device_fingerprint(turn) -> str:
 
 def bind_turn(turn):
     """Route the turn's ``device="user"`` calls (task key ``ctx.session_id``) to its session's
-    device; returns the token :func:`release_turn` takes (``None`` when there is no device)."""
+    device; returns the token :func:`release_turn` takes (``None`` when there is no device).
+    Another computer that took the chat over since the agent was built gets nothing this turn:
+    the agent describes the first one."""
     owner = _owner(turn)
     route = session_route(owner[0], owner[1]) if owner is not None else None
     task_id = str(getattr(getattr(turn, "_ctx", None), "session_id", "") or (owner[1] if owner else ""))
     if route is None or not task_id:
         return None
+    if hasattr(turn, "_user_device_route") and _device_id(turn._user_device_route) != _device_id(route):
+        return None
     return bind_turn_route(task_id, route)
+
+
+def _device_id(route: Optional[SessionDeviceRoute]):
+    return route.descriptor.get("device_id") if route is not None else None
 
 
 def release_turn(token) -> None:
