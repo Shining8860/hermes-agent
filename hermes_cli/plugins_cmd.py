@@ -819,9 +819,12 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None
         owner = owners[target]
         matches = [e for e in entries if target in identities[e[5]]]
         if owner is None:
-            leaf_matches = _leaf_matches(entries, target, for_maintenance=for_maintenance)
-            if len(leaf_matches) == 1 and len(leaf_matches) < len(matches):
-                return leaf_matches[0]
+            # Upstream's rule: outside maintenance a claimant whose manifest failed to load
+            # does not make the name ambiguous.
+            errors = getattr(entries, "errors", {})
+            loadable = [row for row in matches if row[3] == "entrypoint" or row[4] not in errors]
+            if not for_maintenance and len(loadable) == 1:
+                return loadable[0]
             logger.warning(
                 "Ambiguous plugin name '%s' matches multiple directories: %s",
                 name, ", ".join(f"{e[5]} ({e[4]})" for e in matches),
