@@ -154,6 +154,9 @@ async def test_lcm_replay_is_not_a_desktop_turn(tmp_path, monkeypatch, legacy):
         assert _flat(await _pages(owner, ref.session_id, 1, kinds=('message', 'compaction'))) == expected
         from agent.agent_runtime_helpers import sanitize_api_messages
         assert sanitize_api_messages(replay)[0]['content'] == summary
+        from hermes_cli.web_routers.sessions import _project_for_display
+        prefetch = _project_for_display(replay, home=tmp_path, inline_images=False)
+        assert [m['content'] for m in prefetch if m.get('display_kind') != 'hidden'] == ['reply', ask, 'next']
         resumed = (await _call(owner, 'session.resume', session_id=ref.session_id, display_projection=True))['result']
         assert [m['text'] for m in resumed['display_messages']] == expected
         assert [m['content'] for m in resumed['messages'] if m.get('display_kind') != 'hidden'] == expected

@@ -934,7 +934,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     """
     from agent.compaction_display import project_compaction_message_for_display
     from session_rules.turns import (
-        is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
+        is_compaction_summary_message, is_compression_continuation_marker, is_lcm_display_carrier,
+        steer_display_text, withheld_prompt_text,
     )
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -962,7 +963,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             message.get("role"), message.get("content"))
         if failed_turn:
             message = {**message, "display_kind": failed_turn}
-        if _is_untyped_scaffold_notice(message) or is_compression_continuation_marker(message):
+        if (_is_untyped_scaffold_notice(message) or is_compression_continuation_marker(message)
+                or is_lcm_display_carrier(message)):
             projected = message.copy()
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
