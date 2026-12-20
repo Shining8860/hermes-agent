@@ -123,6 +123,39 @@ async def test_transcript_pages_both_ways_across_a_compaction_and_never_attach(t
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures('authority_cwd_in_tmp')
+@pytest.mark.parametrize('kind', [None, 'internal_notification'])
+async def test_kanban_wake_is_model_only(tmp_path, monkeypatch, kind):
+    from gateway.session_local_recovery import transcript_target
+    from hermes_cli.web_routers.sessions import _project_for_display
+    from agent.agent_runtime_helpers import sanitize_api_messages
+
+    async def handle(event):
+        return 'ok'
+    store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
+    try:
+        target = transcript_target(authority, ref)
+        wake = ('[kanban] Task t_01234567 completed.\nTitle: smoke\nAssignee: @worker\nBoard: test\n\n'
+                'This is an automatic task-status notification, not a request to decompose the task again. '
+                'Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist.')
+        ask = 'explain:\n' + wake
+        _append(db, target, 'user', wake, display_kind=kind)
+        _append(db, target, 'assistant', 'reply')
+        _append(db, target, 'user', ask)
+        replay = conversation(db, target)
+        expected = ['reply', ask]
+        assert _flat(await _pages(owner, ref.session_id, 1)) == expected
+        resumed = (await _call(owner, 'session.resume', session_id=ref.session_id, display_projection=True))['result']
+        assert [m['text'] for m in resumed['display_messages']] == expected
+        for rows in (resumed['messages'], _project_for_display(replay, home=tmp_path, inline_images=False)):
+            assert [m['content'] for m in rows if m.get('display_kind') != 'hidden'] == expected
+        assert sanitize_api_messages(replay)[0]['content'] == wake
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
 @pytest.mark.parametrize('legacy', [True, False])
 async def test_lcm_replay_is_not_a_desktop_turn(tmp_path, monkeypatch, legacy):
     from agent.conversation_compression_archive import commit_compaction

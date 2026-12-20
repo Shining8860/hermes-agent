@@ -984,6 +984,25 @@ _LCM_NODE = re.compile(r"\[(?:Recent|Session Arc|Durable|Depth-\d+) Summary \(d\
 _LCM_OBJECTIVE = "[Current user objective preserved from compacted history]\n"
 
 
+def is_hidden_display_carrier(message: Mapping[str, Any]) -> bool:
+    """Display only. Keep the notification kind and complete content in model history."""
+    if is_lcm_display_carrier(message):
+        return True
+    if message.get('role') != 'user' or message.get('display_kind') not in (None, '', 'internal_notification'):
+        return False
+    metadata = message.get('display_metadata')
+    if isinstance(metadata, Mapping) and metadata.get('kanban_wake') is True:
+        return True
+    text = message.get('content')
+    if not isinstance(text, str) or not text.startswith('[kanban] Task t_'):
+        return False
+    # Pre-typing rows must match the standalone envelope, never a partial quote.
+    return ('\nTitle: ' in text and '\nAssignee: @' in text and '\nBoard: ' in text
+            and '\n\nThis is an automatic task-status notification, ' in text
+            and (message.get('display_kind') == 'internal_notification'
+                 or text.endswith('do not recreate tasks or graphs that already exist.')))
+
+
 def is_lcm_display_carrier(message: Mapping[str, Any]) -> bool:
     """LCM emits an untyped replay row, optionally prefixed by a preserved objective.
 
@@ -1013,7 +1032,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict) or is_compression_continuation_marker(message) or is_lcm_display_carrier(message):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message) or is_hidden_display_carrier(message):
         return None
     if not is_compaction_summary_message(message):
         return shown_without_replay_frame(message, message.copy())

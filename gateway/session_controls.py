@@ -175,8 +175,8 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
         # from and its ``todo.updated`` frames carried: a viewer attaching shows the plan now.
         # Desktop hydrates raw rows. Keep rewind indices and the model snapshot intact
         # while giving pre-marker LCM carriers the same display type as new writes.
-        from session_rules.turns import is_lcm_display_carrier
-        messages = [{**row, 'display_kind': 'hidden'} if is_lcm_display_carrier(row) else row for row in history]
+        from session_rules.turns import is_hidden_display_carrier
+        messages = [{**row, 'display_kind': 'hidden'} if is_hidden_display_carrier(row) else row for row in history]
         return {'messages': messages, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.

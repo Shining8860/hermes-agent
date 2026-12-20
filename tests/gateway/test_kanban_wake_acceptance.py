@@ -141,6 +141,11 @@ async def test_notifier_retries_unaccepted_wake_without_repeating_pings(tmp_path
     received = []
 
     async def handler(event):
+        from gateway.response_filters import persisted_user_metadata_for_event
+        from session_rules.turns import is_hidden_display_carrier
+        metadata = persisted_user_metadata_for_event(event)
+        assert is_hidden_display_carrier(dict(role='user', content='localized',
+                                              display_kind='internal_notification', display_metadata=metadata))
         received.append(event.text)
 
     adapter.set_message_handler(handler)
@@ -149,6 +154,8 @@ async def test_notifier_retries_unaccepted_wake_without_repeating_pings(tmp_path
     await tick()
     assert len(received) == 2
     assert all("handoff" in text for text in received)
+    assert sum(tids['wake'] in text for text in received) == 1
+    assert tids['wake'] not in str(adapter.wire)
     assert len(adapter.wire) == 2
     assert not any(unseen(mode) for mode in tids)
     await adapter.disconnect()

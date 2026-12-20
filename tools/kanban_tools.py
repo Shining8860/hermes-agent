@@ -1260,7 +1260,7 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         user_id=env("HERMES_SESSION_USER_ID", "") or None,
         user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
         notifier_profile=notifier_profile,
-        delivery_mode="notify+wake" if platform != "tui" else None,
+        delivery_mode=None,
         delivery_metadata=delivery_metadata or None)
 
 
@@ -1269,8 +1269,10 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
     written (surfaced as ``subscribed`` so an orchestrator can fall back to explicit
     ``kanban_notify-subscribe``). Gated by ``kanban.auto_subscribe_on_create`` (default
     True). Failures are logged and swallowed: bookkeeping must never fail kanban_create."""
+    config = {}
     try:
-        if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
+        config = load_config()
+        if not cfg_get(config, "kanban", "auto_subscribe_on_create", default=True):
             return False
     except Exception:
         pass  # unreadable config keeps the user-friendly default (True)
@@ -1286,6 +1288,9 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
                and (sub["thread_id"] or "") == (target["thread_id"] or "")
                for sub in _kbn.list_notify_subs(conn, task_id)):
             return True
+        if target['platform'] != 'tui':
+            target['delivery_mode'] = _kbn.auto_delivery_mode(
+                config, target['notifier_profile'], target['platform'], target['chat_id'])
         _kbn.add_notify_sub(conn, task_id=task_id, **target)
         return True
     except Exception as _exc:

@@ -30,6 +30,19 @@ _SCALAR_TYPES = (str, int, float, bool)
 _SUB_KEY_WHERE = "WHERE task_id = ? AND platform = ? AND chat_id = ? AND thread_id = ?"
 
 
+def auto_delivery_mode(config: Mapping, profile: str, platform: str, chat_id: str) -> str:
+    """Only opt in exact profile routes; local session IDs rotate."""
+    section = config.get('kanban') if isinstance(config, Mapping) else None
+    routes = section.get('wake_only_routes') if isinstance(section, Mapping) else None
+    if profile and isinstance(routes, str):
+        route = f'{profile}/{platform}'
+        if platform not in ('local', 'desktop'):
+            route += f':{chat_id}'
+        if any(route == entry.strip() for entry in routes.split(',')):
+            return 'wake'
+    return 'notify+wake'
+
+
 def _sub_key(task_id: str, platform: str, chat_id: str, thread_id: Optional[str]) -> tuple:
     return (task_id, platform, chat_id, thread_id or "")
 

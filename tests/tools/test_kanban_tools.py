@@ -1138,6 +1138,24 @@ def _sub_index(subs):
     return out
 
 
+@pytest.mark.parametrize('profile,platform,chat,mode', [
+    ('default', 'local', 'local-session', 'wake'), ('default', 'telegram', '42', 'wake'),
+    ('default', 'telegram', '420', 'notify+wake'), ('other', 'telegram', '42', 'notify+wake'),
+    ('other', 'local', 'local-session', 'notify+wake'),
+])
+def test_wake_only_routes(monkeypatch, worker_env, profile, platform, chat, mode):
+    from tools import kanban_tools as kt
+    from hermes_cli.config import atomic_config_write
+    from hermes_constants import get_hermes_home
+    atomic_config_write(get_hermes_home() / 'config.yaml', {'kanban': {
+        'wake_only_routes': 'default/local,default/telegram:42'}})
+    monkeypatch.setenv('HERMES_SESSION_PLATFORM', platform)
+    monkeypatch.setenv('HERMES_SESSION_CHAT_ID', chat)
+    monkeypatch.setenv('HERMES_SESSION_PROFILE', profile)
+    result = json.loads(kt._handle_create({'title': 'route', 'assignee': 'alice'}))
+    assert _list_subs_for_task(result['task_id'])[0]['delivery_mode'] == mode
+
+
 def test_create_subscribes_gateway_session(monkeypatch, worker_env):
     """A gateway session (platform + chat_id set) gets auto-subscribed
     to its own kanban_create result, and the response surfaces the

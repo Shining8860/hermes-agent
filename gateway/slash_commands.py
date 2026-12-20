@@ -435,7 +435,8 @@ class GatewaySlashCommandsMixin(
 
             # Match kanban_create's opt-out. Read inside the worker so config
             # I/O stays off-loop; asyncio.to_thread carries the profile scope.
-            if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
+            config = load_config()
+            if not cfg_get(config, "kanban", "auto_subscribe_on_create", default=True):
                 return False
             conn = _kbc.connect(board=requested_board)
             try:
@@ -450,6 +451,7 @@ class GatewaySlashCommandsMixin(
                     # existing row's explicit delivery policy instead of
                     # overwriting it with the automatic notify+wake default.
                     return True
+                profile = _field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name()
                 _kbn.add_notify_sub(
                     conn, task_id=task_id, platform=platform_str, chat_id=chat_id, chat_type=chat_type,
                     thread_id=thread_id, user_id=_field("user_id"),
@@ -457,9 +459,9 @@ class GatewaySlashCommandsMixin(
                     # keys the participant on ``user_id_alt or user_id``, so a replayed wake rebuilds
                     # the same session key only when the alt id survives the round-trip.
                     user_id_alt=_field("user_id_alt"),
-                    notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
-                    # Subscribing from chat: deliver the passive message and wake the destination agent.
-                    delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
+                    notifier_profile=profile,
+                    delivery_mode=_kbn.auto_delivery_mode(config, profile, platform_str, chat_id),
+                    delivery_metadata=delivery_metadata)
                 return True
             finally:
                 conn.close()
