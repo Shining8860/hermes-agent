@@ -78,7 +78,10 @@ def plugin_identity_names(key: str, name: str, installed_dir: Optional[str] = No
     return names
 
 
-def plugin_selection_owners(identities: Mapping[str, Iterable[str]]) -> dict[str, Optional[str]]:
+def plugin_selection_owners(
+    identities: Mapping[str, Iterable[str]], *, broken_flat: Iterable[str] = (),
+    declared: Iterable[tuple[str, str]] = (),
+) -> dict[str, Optional[str]]:
     """Canonical keys win; noncanonical aliases select exactly one owner or fail closed (None)."""
     owners: dict[str, Optional[str]] = {}
     for key, names in identities.items():
@@ -88,6 +91,14 @@ def plugin_selection_owners(identities: Mapping[str, Iterable[str]]) -> dict[str
             elif owners[alias] != key:
                 owners[alias] = None
     owners.update({key: key for key in identities})
+    # A configured malformed flat install must not grant a load to a mere
+    # directory shortcut. Declared names and migration aliases still count.
+    if broken_flat:
+        reserved = set(broken_flat)
+        for key, name in declared:
+            reserved.difference_update(plugin_identity(key, name))
+        for key in reserved:
+            owners[key] = key
     return owners
 
 
@@ -163,11 +174,13 @@ def _manifest_name(child: Path) -> Optional[str]:
 
 
 def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset = frozenset(),
-          unreadable: Optional[list] = None) -> Iterator[tuple[Path, str, str]]:
+          unreadable: Optional[list] = None, broken_flat: Optional[set[str]] = None) -> Iterator[tuple[Path, str, str]]:
     """``(tree, key, manifest name)`` in discovery's order and nesting (``plugins_discovery.scan_directory``:
     a manifest-less dir at the top recurses once as a category). A folder discovery cannot read is skipped as
     discovery skips it, and noted in *unreadable*: only a reader that selects it may refuse
     (``pm.workspace.selected_plugin_dir``). Raises ``ValueError`` when *path* itself cannot be listed."""
+    from pm.plugin_declarations import native_manifest_file
+
     try:
         children = sorted(path.iterdir())
     except FileNotFoundError:
@@ -193,11 +206,13 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
             continue
         if name:
             # Native manifests keep installed-directory identity; portable packages keep their declared name.
-            from pm.plugin_declarations import native_manifest_file
             key = tree_key(prefix, child.name, child.name if native_manifest_file(child) is not None else name)
             yield child, key, name
         elif name == "" and depth == 0:
             yield from _walk(child, tree_key(prefix, child.name, child.name), depth + 1, unreadable=unreadable)
+        elif name is None and depth == 0 and broken_flat is not None:
+            if native_manifest_file(child) is not None:
+                broken_flat.add(child.name)
 
 
 # Bundled top-level dirs with their own discovery (memory providers, context engines, ...): never plugins of the
@@ -247,13 +262,13 @@ def _bundled_dirs() -> dict[str, str]:
     return dirs
 
 
-def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, tuple[Path, str]]:
+def _winners(plugins_dir: Path, unreadable: Optional[list] = None, *, broken_flat=None) -> dict[str, tuple[Path, str]]:
     """Registry key -> ``(tree, manifest name)`` of every user tree discovery loads from *plugins_dir*, by
     ``resolve_manifest_winners``' rule: on a key collision the later tree wins, and a flat tree claiming a bundled
     plugin's key from a differently named directory is an impostor, skipped."""
     winners: dict[str, tuple[Path, str]] = {}
     bundled: Optional[dict[str, str]] = None
-    for tree, key, name in _walk(Path(plugins_dir), unreadable=unreadable):
+    for tree, key, name in _walk(Path(plugins_dir), unreadable=unreadable, broken_flat=broken_flat):
         if "/" not in key:  # a flat tree can still claim a bundled plugin's name as an alias
             bundled = _bundled_dirs() if bundled is None else bundled
             bundled_key = key if key in bundled else name
@@ -266,12 +281,15 @@ def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, 
 def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, frozenset[str]]:
     """Every plugin tree discovery loads from the user plugins dir *plugins_dir* (:func:`_winners`), with its
     identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*."""
-    winners = _winners(plugins_dir, unreadable)
+    broken_flat: set[str] = set()
+    winners = _winners(plugins_dir, unreadable, broken_flat=broken_flat)
     claimed = {key: plugin_identity_names(key, name, tree.name) for key, (tree, name) in winners.items()}
     # Discovery resolves one bundled + user inventory; a nested user alias must not steal a bundled key.
     inventory = {key: plugin_identity_names(key, key, directory) for key, directory in _bundled_dirs().items()}
     inventory.update(claimed)
-    owners = plugin_selection_owners(inventory)
+    owners = plugin_selection_owners(
+        inventory, broken_flat=broken_flat, declared=((k, n) for k, (_, n) in winners.items()),
+    )
     return {tree: _SelectionIdentity(claimed[key], key, owners) for key, (tree, _name) in winners.items()}
 
 

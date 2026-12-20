@@ -142,7 +142,7 @@ def scan_directory(
     ``<root>/<cat>/<name>/plugin.yaml`` (key ``cat/name``; a manifest-less directory recurses one level, depth
     capped at two). *skip_names* ignores top-level names; portable ``plugin.json`` packages are accepted
     alongside YAML manifests."""
-    manifests: list[PluginManifest] = []
+    manifests = _ManifestInventory()
     if not path.is_dir():
         return manifests
     try:
@@ -171,6 +171,8 @@ def scan_directory(
             manifest = parse_manifest_file(manifest_file, child, source, prefix)
             if manifest is not None:
                 manifests.append(manifest)
+            elif depth == 0:
+                manifests.broken_flat.add(child.name)
         elif has_portable:
             try:
                 manifests.append(portable_plugin_manifest(child, source, prefix))
@@ -184,15 +186,24 @@ def scan_directory(
     return manifests
 
 
+class _ManifestInventory(list[PluginManifest]):
+    """Keep failed flat keys for alias resolution without registering invalid plugins."""
+
+    def __init__(self):
+        super().__init__()
+        self.broken_flat: set[str] = set()
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment
     rules of the real discovery sweep. *user_home* (default: the active home) holds the user plugins."""
     from hermes_cli import plugins as _origin  # patched names resolve through the origin
-    manifests: list[PluginManifest] = []
+    manifests = _ManifestInventory()
 
     def _scan(label: str, directory: Path, source: str, skip_names: Optional[set[str]] = None) -> None:
         found = scan_directory(directory, source, skip_names=skip_names)
+        manifests.broken_flat.update(getattr(found, "broken_flat", ()))
         logger.debug("  %s: %d manifest(s)", label, len(found))
         manifests.extend(found)
 
@@ -224,7 +235,9 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
     winners: dict[str, PluginManifest] = {}
     for manifest in manifests:
         key = manifest_key(manifest)
-        shadowed = winners.get(key) or winners.get(manifest.name)
+        shadowed = winners.get(key)
+        if shadowed is None and "/" not in key:
+            shadowed = winners.get(manifest.name)
         if shadowed is not None and shadowed.source == "bundled" and manifest.source in {"user", "project"}:
             own_dir = Path(manifest.path).name if manifest.path else ""
             bundled_dir = Path(shadowed.path).name if shadowed.path else ""
@@ -240,7 +253,8 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
         winners[key] = manifest
     owners = plugin_selection_owners({
         key: plugin_identity_names(key, m.name, Path(m.path).name if m.path else None)
-        for key, m in winners.items()})
+        for key, m in winners.items()}, broken_flat=getattr(manifests, "broken_flat", ()),
+        declared=((key, m.name) for key, m in winners.items()))
     for manifest in winners.values():
         manifest.selection_owners = owners
     return winners

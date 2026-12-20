@@ -515,7 +515,7 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries
     from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
     target = legacy_plugin_alias(name) or name
     # HermesOps: every installed plugin that may claim the spelling (shared precedence contract).
-    identities = _selection_identities(entries)
+    identities = _selection_identities(entries, for_maintenance=downloaded_only)
     ambiguous = [entry for entry in entries if target in identities[entry[5]]]
     if len(ambiguous) <= 1:
         ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only) or ambiguous
@@ -614,10 +614,14 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     return {name for name, owner in plugin_selection_owners(identities).items() if owner == key}
 
 
-def _selection_identities(entries: list) -> dict:
+def _selection_identities(entries: list, *, for_maintenance: bool = False) -> dict:
     """Installed ``key -> every spelling it may claim`` for the shared precedence contract."""
     from hermes_cli.plugins_manifest import plugin_identity_names
-    return {e[5]: plugin_identity_names(e[5], e[0], Path(e[4]).name if e[4] else None) for e in entries}
+    # Repair commands must count every installed path. Activation diagnostics
+    # own only their exact key, never a working plugin's alias.
+    errors = {} if for_maintenance else getattr(entries, "errors", {})
+    return {e[5]: {e[5]} if e[3] != "entrypoint" and e[4] in errors else
+            plugin_identity_names(e[5], e[0], Path(e[4]).name if e[4] else None) for e in entries}
 
 
 def _activate_key(key: str, *, enable: bool, console=None) -> bool:
@@ -813,7 +817,7 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None
     # HermesOps: one canonical-key precedence contract for every alias (installed directory,
     # manifest name, leaf); an alias with two claimants fails closed unless upstream's leaf rule
     # (drop rows whose manifest failed to load) leaves exactly one.
-    identities = _selection_identities(entries)
+    identities = _selection_identities(entries, for_maintenance=for_maintenance)
     owners = plugin_selection_owners(identities)
     if target in owners:
         owner = owners[target]
@@ -1057,7 +1061,7 @@ def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> lis
         from hermes_cli.plugin_identity import plugin_identity
 
         aliases = {alias for name, *_, key in seen.values() for alias in plugin_identity(key, name)}
-        # A leaf is a lookup shortcut, not an activation identity. It cannot claim a flat key.
+        # A leaf shortcut cannot displace a malformed flat key.
         leaves = {key.rsplit("/", 1)[-1] for key in seen if isinstance(key, str)}
         masked = {
             key for key, row in broken.items()

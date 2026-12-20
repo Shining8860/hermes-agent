@@ -241,6 +241,7 @@ def test_user_filter_preserves_runtime_exact_key(plugin_home, tmp_path, capsys):
     _write_plugin(home / "plugins", "tools/bar", "name: foo\n")
     enable("foo")
     assert not _loaded_by_runtime()["tools/bar"]["enabled"]
+    assert plugins_cmd._resolve_plugin_key("foo") == "foo"
     plugins_cmd.cmd_list(_args(json=True, user=True))
     assert [row["status"] for row in json.loads(capsys.readouterr().out)] == ["not enabled"]
     plugins_cmd.cmd_list(_args(json=True, user=True, enabled=True))
@@ -262,6 +263,7 @@ def test_broken_nested_copy_keeps_only_its_full_key(plugin_home, capsys, alias):
     _write_plugin(home / "plugins", "tools/bar", "name: foo\n")
     enable("foo")
     assert _loaded_by_runtime()["tools/bar"]["enabled"]
+    assert "foo" in plugins_cmd._plugin_aliases("tools/bar")
     plugins_cmd.cmd_show(alias)
     out = capsys.readouterr().out
     assert "Key: tools/bar" in out and "Status: enabled" in out
@@ -278,10 +280,13 @@ def test_broken_nested_copy_keeps_only_its_full_key(plugin_home, capsys, alias):
 
 
 def test_lookup_leaf_does_not_hide_configured_manifest_error(plugin_home, capsys):
+    from hermes_cli.plugin_identity import installed_trees
+
     home, _, enable = plugin_home
     _write_plugin(home / "plugins", "foo", "name: [\n")
-    _write_plugin(home / "plugins", "tools/foo", "name: bar\n")
+    nested = _write_plugin(home / "plugins", "tools/foo", "name: bar\n")
     enable("foo")
+    assert "foo" not in installed_trees(home / "plugins")[nested]
     assert not _loaded_by_runtime()["tools/foo"]["enabled"]
     plugins_cmd.cmd_list(_args(enabled=True, json=True))
     result = capsys.readouterr()
@@ -460,15 +465,20 @@ def test_manifest_alias_is_literal_in_command_feedback(plugin_home, monkeypatch,
             plugins_cmd.cmd_show(alias)
         assert f"Ambiguous plugin name '{alias}'" in capsys.readouterr().out
         return
-    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
+    # Native activation reports the installed key. Exercise Rich escaping on
+    # the key itself; remove still echoes the caller's spelling.
+    directory = "[bold]repo-dir"
+    _write_plugin(home / "plugins", directory, f'name: "{alias}"\n')
     if verb != "enable":
         enable(json.dumps(alias))
     command = getattr(plugins_cmd, f"cmd_{verb}")
     command(alias)
-    assert f"Plugin {alias} {verb}d" in capsys.readouterr().out
+    reported = alias if verb == "remove" else directory
+    assert f"Plugin {reported} {verb}d" in capsys.readouterr().out
     if verb != "remove":
+        assert json.loads((home / "config.yaml").read_text())["plugins"][verb + "d"] == [directory]
         command(alias)
-        assert f"Plugin '{alias}' is already {verb}d" in capsys.readouterr().out
+        assert f"Plugin '{directory}' is already {verb}d" in capsys.readouterr().out
 
 
 def test_status_color_and_literal_metadata(plugin_home, monkeypatch, capsys):
@@ -593,10 +603,19 @@ def test_catalog_name_reaches_hidden_install(plugin_home, monkeypatch, tmp_path,
 
 
 def test_catalog_fallback_does_not_adopt_valid_shadowed_install(plugin_home, monkeypatch):
+    from hermes_cli.agent_plugins import PLUGIN_SCHEMA_V1
+
     home, _, _ = plugin_home
     root = home / "plugins"
-    _write_plugin(root, "demo", "name: shared\n")
-    winner = _write_plugin(root, "winner", "name: shared\n")
+    # Equal native names are aliases, not shadowing. A portable package
+    # really does share the later native directory's registry key.
+    (root / "demo").mkdir(parents=True)
+    (root / "demo" / "plugin.json").write_text(json.dumps({
+        "$schema": PLUGIN_SCHEMA_V1, "name": "shared", "version": "1.0.0",
+    }))
+    assert plugins_cmd._resolve_plugin_key("demo") == "shared"
+    winner = _write_plugin(root, "shared", "name: shared\n")
+    assert plugins_cmd._find_plugin_entry("shared")[4] == winner
     plugins_cmd._write_install_metadata({"demo": {"catalog": {"name": "cat-demo"}}})
     # The other install can disappear between inventory and the catalog fallback.
     lookup = plugins_cmd._catalog_installed_dir
@@ -607,6 +626,7 @@ def test_catalog_fallback_does_not_adopt_valid_shadowed_install(plugin_home, mon
 
     monkeypatch.setattr(plugins_cmd, "_catalog_installed_dir", after_discovery)
     assert plugins_cmd._user_installed_plugin_dir("cat-demo") is None
+    assert not (winner / "plugin.yaml").exists()
 
 
 @pytest.mark.parametrize("flag", ["user", "no_bundled"])
@@ -627,7 +647,8 @@ def test_enable_refusal_keeps_literal_alias(plugin_home, monkeypatch, capsys, co
 
     home, _, _ = plugin_home
     alias = "[/help]x:rocket:"
-    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
+    directory = "[bold]repo-dir"
+    _write_plugin(home / "plugins", directory, f'name: "{alias}"\n')
     refusal = DependencyConflict("unavailable", plugin=alias) if conflict else AdmissionRefused("unavailable")
 
     def refuse(*args, **kwargs):
@@ -638,7 +659,8 @@ def test_enable_refusal_keeps_literal_alias(plugin_home, monkeypatch, capsys, co
         plugins_cmd.cmd_enable(alias)
     assert exc.value is refusal
     out = capsys.readouterr().out
-    assert alias in out and "unavailable" in out
+    # Conflicts identify the dependency; generic refusals identify the activation key.
+    assert (alias if conflict else directory) in out and "unavailable" in out
 
 
 def test_displaced_bundle_cannot_decide_installed_leaf(plugin_home, tmp_path):
