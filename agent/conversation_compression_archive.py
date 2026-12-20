@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from persistence.conversation.messages import HeldCoverage, HeldMessage, NewMessage, Watermark, stamp_live
 from persistence.core.identity import MessageId, SessionId
+from session_rules.turns import is_lcm_display_carrier
 from session_rules.turns import MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS
 
 
@@ -73,6 +74,11 @@ def commit_compaction(
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
     become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
+    # Keep the engine's replay prefix in storage, but not as a visible chat turn.
+    # Do not tag carried user messages or mark this as a publishable stock summary.
+    for row in compacted_messages[:len(compacted_messages) - kwargs.get('tail_count', 0)]:
+        if isinstance(row, dict) and not row.get('message_uid') and is_lcm_display_carrier(row):
+            row['display_kind'] = 'hidden'
     # A replay notice has no original to rewind or copy. The surviving partial
     # batch regenerates its notice on the next read. Keep the caller's view intact.
     def projected(m):

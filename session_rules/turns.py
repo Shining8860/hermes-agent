@@ -980,6 +980,30 @@ def is_compression_continuation_marker(message: Any) -> bool:
     )
 
 
+_LCM_NODE = re.compile(r"\[(?:Recent|Session Arc|Durable|Depth-\d+) Summary \(d\d+, node \d+\)\]\n")
+_LCM_OBJECTIVE = "[Current user objective preserved from compacted history]\n"
+
+
+def is_lcm_display_carrier(message: Mapping[str, Any]) -> bool:
+    """LCM emits an untyped replay row, optionally prefixed by a preserved objective.
+
+    Match only standalone frames. Never use this display heuristic to prune model history.
+    A typed turn or a user quoting a frame in surrounding prose stays visible.
+    """
+    if (message.get('role') not in ('user', 'assistant') or message.get('tool_calls')
+            or message.get('display_kind') or message.get('display_metadata')):
+        return False
+    text = message.get('content')
+    if not isinstance(text, str):
+        return False
+    if text.startswith(_LCM_OBJECTIVE):
+        text = text.partition('\n\n---\n\n')[2]
+    if not _LCM_NODE.match(text):
+        return False
+    _, marker, hint = text.rpartition('\n[Expand for details: ')
+    return bool(marker) and hint.endswith(']') and '\n' not in hint
+
+
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Return authentic transcript content, or ``None`` for a row only the model reads (a pure
     handoff, the continuation marker).
@@ -989,7 +1013,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict) or is_compression_continuation_marker(message):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message) or is_lcm_display_carrier(message):
         return None
     if not is_compaction_summary_message(message):
         return shown_without_replay_frame(message, message.copy())

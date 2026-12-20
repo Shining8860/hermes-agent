@@ -121,6 +121,47 @@ async def test_transcript_pages_both_ways_across_a_compaction_and_never_attach(t
         store.close_all_db_handles()
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
+@pytest.mark.parametrize('legacy', [True, False])
+async def test_lcm_replay_is_not_a_desktop_turn(tmp_path, monkeypatch, legacy):
+    from agent.conversation_compression_archive import commit_compaction
+    from gateway.session_local_recovery import transcript_target
+
+    async def handle(event):
+        return 'ok'
+    store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
+    try:
+        target = transcript_target(authority, ref)
+        block = '[Recent Summary (d0, node 123)]\ninternal\n[Expand for details: notes]'
+        prefix = '[Current user objective preserved from compacted history]\nask\n\n---\n\n'
+        summary = (prefix if legacy else '') + block
+        _append(db, target, 'user', 'ask')
+        _append(db, target, 'assistant', 'reply')
+        rows = [{'role': 'user', 'content': summary}, conversation(db, target)[-1]]
+        if legacy:
+            _compact(db, target, rows, 1)
+        else:
+            commit_compaction(None, db, target, rows, tail_count=1, watermark=db.messages.active_watermark(target).last_active)
+        ask = 'explain this quote:\n' + block
+        _append(db, target, 'user', ask)
+        _append(db, target, 'assistant', 'next')
+        replay = conversation(db, target)
+        assert [m['content'] for m in replay] == [summary, 'reply', ask, 'next']
+        if not legacy:
+            assert replay[0].get('display_kind') == 'hidden'
+        expected = ['ask', 'reply', ask, 'next']
+        assert _flat(await _pages(owner, ref.session_id, 1, kinds=('message', 'compaction'))) == expected
+        from agent.agent_runtime_helpers import sanitize_api_messages
+        assert sanitize_api_messages(replay)[0]['content'] == summary
+        resumed = (await _call(owner, 'session.resume', session_id=ref.session_id, display_projection=True))['result']
+        assert [m['text'] for m in resumed['display_messages']] == expected
+        assert [m['content'] for m in resumed['messages'] if m.get('display_kind') != 'hidden'] == expected
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
 def _compact_carrying_tail(db, target, summary, tail_rows=2):
     """An in-place compaction as the compressor commits it: the held tail dicts (stored timestamp and
     ``message_uid``) carried after the summary, their originals superseded."""
