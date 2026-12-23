@@ -68,7 +68,7 @@ class StreamFallbackMixin:
         return str(result.message_id)
 
     def _adopt_partial_head(self, result: Any, text: str) -> bool:
-        """A head send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
+        """A send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
         of *text*): keep them as the shown prefix and enter fallback mode, so got_done sends only the
         unseen tail. Without an exact prefix the caller resends it all (a repeated head beats a lost tail)."""
         raw = getattr(result, "raw_response", None)
@@ -471,8 +471,8 @@ class StreamFallbackMixin:
         if getattr(result_or_exc, "delivery_uncertain", False) is True:
             return True
         raw = getattr(result_or_exc, "raw_response", None)
-        if isinstance(raw, dict) and raw.get("delivery_uncertain"):
-            return True
+        if isinstance(raw, dict) and "delivery_uncertain" in raw:
+            return bool(raw["delivery_uncertain"])  # the adapter's own verdict beats its error text
         if getattr(result_or_exc, "retryable", None) is True:
             return False
         error = str(getattr(result_or_exc, "error", None) or result_or_exc).lower()
