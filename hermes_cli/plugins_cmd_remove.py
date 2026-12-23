@@ -141,6 +141,9 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
     Pass *manifests* to reuse one ``collect_directory_manifests`` scan across several keys."""
     from hermes_cli.plugins_discovery import collect_directory_manifests
     from hermes_cli.plugins_manifest import manifest_key
+    # A picker may still pass the manifest spelling of a directory key.
+    from hermes_cli.plugins_manifest import plugin_selection_owners
+    key = plugin_selection_owners(_pc()._selection_identities(entries)).get(key) or key
     names = _pc()._plugin_aliases(key, entries)
     for entry in entries:
         if entry[5] == key and entry[3] != "entrypoint":  # an entry point has no folder
@@ -173,8 +176,9 @@ def _project_keys(manifests: list, removed: Path | None = None) -> set:
     """Keys of the project plugins, which the inventory does not list, but for those that go with the tree at
     *removed*: in the folder that holds the Hermes home, the project plugins are the user's own."""
     from hermes_cli.plugins_manifest import manifest_key
-    return {manifest_key(m) for m in manifests if m.source == "project" and m.path
-            and not (removed and _deleted_with(Path(m.path), removed))}
+    return {name for m in manifests if m.source == "project" and m.path
+            and not (removed and _deleted_with(Path(m.path), removed))
+            for name in (manifest_key(m), m.name) if isinstance(name, str) and name}
 
 
 def _refuse_remove_while_running(name: str, path: Path, entries: list, manifests: list) -> None:
@@ -232,7 +236,10 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     # A name shared with a plugin that stays is that plugin's entry when it is its key. A bundled copy this one
     # overrode, or a project copy that overrides it, has the same key, and that entry goes with this one.
     remaining = {e[5] for e in entries if not _goes_with(e, installed) and (e[3] != "bundled" or e[5] != key)}
-    remaining |= _project_keys(manifests, installed) - {key}
+    # A shadowed flat install owns its manifest alias too. A nested plugin
+    # must not take the flat project's selection along when it goes.
+    removed_keys = {key, entry[0]} if entry and "/" not in key else {key}
+    remaining |= _project_keys(manifests, installed) - removed_keys
     aliases = (_pc()._plugin_aliases(key, entries) | {target.name}) - remaining
     from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_cli.plugin_oauth import forget_plugin_grants, plugin_key

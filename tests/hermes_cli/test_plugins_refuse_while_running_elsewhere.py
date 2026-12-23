@@ -522,11 +522,22 @@ def test_a_catalog_name_the_record_does_not_hold_matches_no_marker(root, record)
 
 def test_a_forced_disable_keeps_another_plugins_entry_under_the_directory_name(root):
     """The names a marker may use are wider than the ones the config clean-up deletes."""
-    _install(root, "sandbox-plugin", directory="shared-name")
-    _install(root, "shared-name", directory="elsewhere")
+    # Portable keys are manifest names; YAML keys are directories in this overlay.
+    _portable(root / "plugins" / "shared-name", "sandbox-plugin", "first-server")
+    _portable(root / "plugins" / "elsewhere", "shared-name", "second-server")
     assert pc.dashboard_set_agent_plugin_enabled("shared-name", enabled=True)["ok"] is True
     assert pc.dashboard_set_agent_plugin_enabled("sandbox-plugin", enabled=False, force=True)["ok"] is True
     assert "shared-name" in _lists(root)[0]
+
+
+def test_forced_disable_yaml_directory_wins_over_manifest_alias(root):
+    _install(root, "sandbox-plugin", directory="shared-name")
+    _install(root, "shared-name", directory="elsewhere")
+    for key in ("shared-name", "elsewhere"):
+        assert pc.dashboard_set_agent_plugin_enabled(key, enabled=True)["ok"] is True
+    assert {"shared-name", "elsewhere"} <= _lists(root)[0]
+    assert pc.dashboard_set_agent_plugin_enabled("sandbox-plugin", enabled=False, force=True)["ok"] is True
+    assert "shared-name" not in _lists(root)[0] and "elsewhere" in _lists(root)[0]
 
 
 def test_a_refused_disable_does_not_load_the_plugin(root):
