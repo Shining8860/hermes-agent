@@ -225,7 +225,10 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
     if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
-        remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
+        # A link's own directory key can also name an unrelated project plugin.
+        # Exclude only the same directory entry, not other links to its target.
+        remaining |= _project_keys([m for m in manifests if m.path and not (
+            Path(m.path).parent.resolve() == link.parent.resolve() and Path(m.path).name == link.name)])
         link.unlink()
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
     rows = [e for e in entries if e[3] in ("user", "git")]

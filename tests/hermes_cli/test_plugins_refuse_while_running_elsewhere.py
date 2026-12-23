@@ -324,7 +324,8 @@ def test_remove_keeps_the_config_of_a_project_plugin_with_the_shared_name(root, 
         (root / "plugins" / "zzshared").symlink_to(root / "plugins" / "cat" / "zztools", target_is_directory=True)
     monkeypatch.chdir(tmp_path / "project")
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
-    _enable(root, "zzshared", "cat/zznested", "zztools", "cat/zztools")
+    # The shared YAML alias alone is ambiguous: actually load the project tool by its key.
+    _enable(root, "zzshared", "cat/zznested", "zztools", "tools-folder", "cat/zztools")
     _edit_config(root, lambda config: (
         config["plugins"].update(entries={"zzshared": {}}, mcp_tools={"flat-srv": {}, "cat-srv": {}}),
         config.update(memory={"provider": "zzshared"}, platform_toolsets={"cli": ["hermes-cli", "zzshared_ts"]})))
